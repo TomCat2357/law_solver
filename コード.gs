@@ -13,7 +13,14 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 function props_() { return PropertiesService.getScriptProperties(); }
-function folder_() { const it = DriveApp.getFoldersByName(FOLDER); return it.hasNext() ? it.next() : DriveApp.createFolder(FOLDER); }
+/** 使っている人のマイドライブ直下の保存先。一度決めたら、名前や場所を変えても同じフォルダーを使う */
+function folder_() {
+  const u = PropertiesService.getUserProperties(), id = u.getProperty('FOLDER_ID');
+  if (id) { try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) { } }      // 消された場合は作り直す
+  let f = null; const it = DriveApp.getRootFolder().getFoldersByName(FOLDER);
+  while (!f && it.hasNext()) { const x = it.next(); if (!x.isTrashed()) f = x; }
+  f = f || DriveApp.createFolder(FOLDER); u.setProperty('FOLDER_ID', f.getId()); return f;
+}
 
 /** 画面を開いたときの状態 */
 function boot() {
@@ -24,18 +31,24 @@ function boot() {
 // ── 作業の保存（使っている人自身のマイドライブ「例規チェック」フォルダー） ──
 function listProjects() {
   const out = [], it = folder_().getFilesByType('application/json');
-  while (it.hasNext() && out.length < 100) { const f = it.next(); out.push({ id: f.getId(), name: f.getName().replace(/\.json$/, ''), at: f.getLastUpdated().getTime() }); }
-  return out.sort(function (a, b) { return b.at - a.at; });
+  while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) out.push({ id: f.getId(), name: f.getName().replace(/\.json$/, ''), at: f.getLastUpdated().getTime() }); }
+  return out.sort(function (a, b) { return b.at - a.at; }).slice(0, 100);
 }
 function loadProject(id) { return DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8'); }
 function saveProject(id, name, json) {
   const file = name.replace(/[\\/:*?"<>|]/g, '_') + '.json';
-  if (id) { const f = DriveApp.getFileById(id); f.setContent(json); f.setName(file); return id; }
+  if (id) {
+    let f = null; try { f = DriveApp.getFileById(id); if (f.isTrashed()) f = null; } catch (e) { }             // 消されていたら、新しいファイルに保存する
+    if (f) { f.setContent(json); if (f.getName() !== file) f.setName(file); return id; }
+  }
   return folder_().createFile(file, json, 'application/json').getId();
 }
 function importDoc(url) {
   if (!/^https:\/\/docs\.google\.com\/document\//.test(url)) throw new Error('GoogleドキュメントのURLを入れてください。');
-  const d = DocumentApp.openByUrl(url); return { title: d.getName(), text: d.getBody().getText() };
+  const d = DocumentApp.openByUrl(url), b = d.getBody(), n = (b.getListItems() || []).length, tabs = d.getTabs().length, note = [];
+  if (n) note.push('自動の箇条書き番号が' + n + '行あります。番号は文字として読み込めないので、「(1)」などを本文に入力してください。');
+  if (tabs > 1) note.push('タブが' + tabs + '個あります。読み込んだのは1つだけです。');
+  return { title: d.getName(), text: b.getText(), note: note.join('') };
 }
 /** 結果をスプレッドシートに書き出す。tables = [{name, rows:[[…]]}] */
 function exportSheet(name, tables) {
@@ -52,24 +65,32 @@ function exportSheet(name, tables) {
 function installZ3() {
   const res = UrlFetchApp.fetch(Z3_URL, { muteHttpExceptions: true, followRedirects: true });
   if (res.getResponseCode() !== 200) throw new Error('Z3を取得できませんでした（' + res.getResponseCode() + '）。ファイルから入れてください。');
-  const s = Utilities.base64Encode(res.getContent()); let n = 0;
-  for (let i = 0; i < s.length; i += PART) saveZ3Part(n++, s.slice(i, i + PART));
-  return n;
+  const s = Utilities.base64Encode(res.getContent()), ids = [];
+  for (let i = 0; i < s.length; i += PART) ids.push(saveZ3Part(ids.length, s.slice(i, i + PART)));
+  return commitZ3(ids);
 }
+/** 1個分を保管して、ファイルのIDを返す */
 function saveZ3Part(i, s) {
-  const p = props_(), ids = i ? JSON.parse(p.getProperty('Z3_PARTS') || '[]') : [];
   const f = folder_().createFile('z3-part-' + i + '.txt', s, 'text/plain');
   try { f.setSharing(DriveApp.Access.DOMAIN_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { }   // 組織の設定で禁止なら、手動で共有する
-  ids[i] = f.getId(); p.setProperty('Z3_PARTS', JSON.stringify(ids)); return ids.length;
+  return f.getId();
 }
+/** 全部を保管し終えてから登録する。途中で失敗しても、前のものが使える */
+function commitZ3(ids) { props_().setProperty('Z3_PARTS', JSON.stringify(ids)); return ids.length; }
 function z3Part(i) { return DriveApp.getFileById(JSON.parse(props_().getProperty('Z3_PARTS'))[i]).getBlob().getDataAsString('UTF-8'); }
 
 // ── Gemini 自動呼出し（スクリプト プロパティ GEMINI_API_KEY と GEMINI_MODEL がある場合だけ） ──
 function askGemini(text) {
+  if (typeof text !== 'string' || !text || text.length > 200000) throw new Error('Geminiに渡す文が空か、長すぎます。');
   const p = props_(), res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(p.getProperty('GEMINI_MODEL')) + ':generateContent', {
     method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': p.getProperty('GEMINI_API_KEY') }, muteHttpExceptions: true,
     payload: JSON.stringify({ contents: [{ parts: [{ text: text }] }], generationConfig: { responseMimeType: 'application/json' } }) });
-  if (res.getResponseCode() !== 200) throw new Error('Geminiの呼出しに失敗しました（' + res.getResponseCode() + '）');
+  if (res.getResponseCode() !== 200) {
+    const code = res.getResponseCode(), why = { 400: 'モデル名か渡す文に問題があります', 403: 'APIキーが使えません', 404: 'モデル名が見つかりません', 429: '回数の上限です。しばらく待ってください', 503: '混み合っています。しばらく待ってください' }[code];
+    throw new Error('Geminiの呼出しに失敗しました（' + code + (why ? '：' + why : '') + '）');
+  }
   const c = (JSON.parse(res.getContentText()).candidates || [])[0];
+  if (!c) throw new Error('Geminiから回答がありませんでした。もう一度試すか、手で貼り付けてください。');
+  if (c.finishReason === 'MAX_TOKENS') throw new Error('Geminiの回答が途中で切れました。文書を分けて試してください。');
   return c && c.content && c.content.parts ? c.content.parts.map(function (x) { return x.text || ''; }).join('') : '';
 }
