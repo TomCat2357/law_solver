@@ -1,5 +1,5 @@
 # Apps Script に送るのは、この3つだけ
 **/**
-!コード.gs
+!code.gs
 !index.html
 !appsscript.json

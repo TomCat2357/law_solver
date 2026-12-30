@@ -2,7 +2,7 @@
 // index.html の「画面」より前（判定ロジック）だけを取り出して動かす。追加のインストールは要らない。
 const fs = require('fs'), path = require('path'), vm = require('vm'), assert = require('assert');
 const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
-new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'コード.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
+new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({});
 vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, verifyRule, verifyNum, consts, probe, nearNames, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
