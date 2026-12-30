@@ -1015,5 +1015,38 @@ test('表の欄の番号と次の欄の数値を、つなげて読まない', fu
   assert.deepStrictEqual(Array.from(X.numbers(d.units[0].para.text), function (x) { return x.v; }), [100]);
   assert.strictEqual(d.units[0].para.text.indexOf('2 100') >= 0, true);
 });
+test('別表の項の号を読み飛ばしたら、続く「同項」もこの文書の条と読まない', function () {
+  ['（い）項', '（ろ）項', 'の３の項'].forEach(function (k) {
+    only(run(doc('第１条　次のとおり。\n(1)　あ\n２　い\n第２条　第１条第１項第１号の場合において、乙法別表第２' + k + '第１号及び第10号に掲げるもの（同項第２号から第９号までのものを除く。）を除く。')), []);
+  });
+  only(run(doc('第１条　次のとおり。\n(1)　あ\n２　い\n第２条　第１条第１項第１号の場合において、乙法別表第２に掲げるもの（同項第２号のものを除く。）を除く。')), ['誤り / A / 第2条 / 引用先なし / 第1条第1項第2号']);
+});
+test('附則に属する別表の引用は「要確認」にする', function () {
+  const t = function (h) { return Array.from(run(doc('第１条　別表第１による。\n附　則\nこの要綱は、公布の日から施行する。\n' + h + '別表第１（第１条関係）\n第９条の額')).findings).filter(function (f) { return f.kind === '引用先なし'; }); };
+  const a = t('附則'); assert.strictEqual(a.length, 1); assert.strictEqual(a[0].level, '要確認', a[0].at); assert.ok(/当時の番号/.test(a[0].reason), a[0].reason);
+  const b = t(''); assert.strictEqual(b.length, 1); assert.strictEqual(b[0].level, '誤り', b[0].at);
+});
+test('「から前項まで」の範囲は、間に項が増えても項ずれとしない', function () {
+  const P = ['甲は、申請書を市長に提出する。', '市長は、申請の内容を審査する。', '市長は、交付の可否を決定する。'], add = '申請者は、手数料を納付する。';
+  const t = function (s, at) {
+    const text = function (L) { return '第１条　' + L[0] + L.slice(1).map(function (x, i) { return '\n' + (i + 2) + '　' + x; }).join(''); };
+    return Array.from(run(doc(text(P.concat(s + 'の手続は、電子情報処理組織により行うことができる。')), { id: '旧', check: false }), doc(text(P.slice(0, at || 3).concat(add, P.slice(at || 3), s + 'の手続は、電子情報処理組織により行うことができる。')), { prev: '旧' })).findings).filter(function (f) { return f.kind === '改正による項ずれ'; }).length;
+  };
+  assert.strictEqual(t('第２項から前項まで'), 0);
+  assert.strictEqual(t('前項'), 1);
+  assert.strictEqual(t('第２項から第３項まで', 2), 1);
+  assert.strictEqual(t('第１項及び前項'), 1);
+});
+test('「の規則で定める」「の政令で定める」は、引用した項・号そのものにあるか確かめる', function () {
+  ['規則', '政令', '国土交通省令'].forEach(function (w) {
+    const law = '市長は、' + w + 'の定めにより事務を行う。\n２　前項の場合において、次の者は、届け出る。\n(1)　甲を営む者\n(2)　' + w + 'で定める乙の者';
+    const t = function (s) { return nai(run(doc('第１条　' + law + '\n第２条　' + s + 'を公表する。'))).length; };
+    assert.strictEqual(t('第１条第２項の' + w + 'で定める者'), 0, w);          // 第2号にある
+    assert.strictEqual(t('第１条第２項第２号の' + w + 'で定める者'), 0, w);
+    assert.strictEqual(t('第１条第２項第１号の' + w + 'で定める者'), 1, w);
+    assert.strictEqual(nai(run(doc('第１条　' + w + 'により行う。\n２　次の者は、届け出る。\n(1)　甲を営む者\n第２条　第１条第２項第１号の' + w + 'で定める者を公表する。'))).length, 1, w);
+    assert.strictEqual(nai(run(doc('第１条　' + w + 'により行う。\n２　前項の場合は、届け出る。\n第２条　第１条第２項の' + w + 'で定める者を公表する。'))).length, 1, w);
+  });
+});
 
 console.log('\n' + n + '件中 ' + (n - ng) + '件成功' + (ng ? '、' + ng + '件失敗' : '')); process.exit(ng ? 1 : 0);

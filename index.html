@@ -303,7 +303,8 @@ function references(doc, alias) {
     parts.forEach(function (p) {
       const re = /(?:(第)(\d+)条((?:の\d+)*)(?:条(?=第\d))?|(前条|次条|同条(?![例約])))?(?:第(\d+)項|(前項|次項|同項))?(?:第(\d+)号((?:の\d+(?![\d分日人]))*))?/g;
       let m, last = null, lastEnd = -1, lastArt = null, lastPara = null, scan = 0, quote = 0; const stack = [];          // stack：（に入る前の直前の引用。）で戻す          // 「同条」「同項」が指すもの。間に「前項」などが入っても変わらない
-      const skip = function (m) { last = { skip: true }; if (m[2] || m[4]) lastArt = last; if (m[5]) lastPara = last; lastEnd = m.index + m[0].length; };
+      // 別表の項（「（い）項」「3の項」）の号を飛ばしたら、後の「同項」もその別表の項を指す
+      const skip = function (m) { last = { skip: true }; if (m[2] || m[4]) lastArt = last; if (m[5] || /(?:（[^（）]{1,3}）|[\d類](?:の\d+)*の)項$/.test(p.t.slice(0, m.index))) lastPara = last; lastEnd = m.index + m[0].length; };
       while ((m = re.exec(p.t))) {
         if (!m[0]) { re.lastIndex++; continue; }
         for (; scan < m.index; scan++) {          // 「 」の中の括弧は、対応が取れないことがあるので数えない
@@ -474,7 +475,7 @@ function totsugo(input) {
         if (!r.unknown) row.law = i >= 0 && lawName(x.before.slice(0, i)) || r.name || r.law || '';
         return;
       }
-      const lv = /^附則/.test(r.at) ? '要確認' : '誤り', note = lv === '誤り' ? '' : '（改正の附則が、当時の番号を指している場合は問題ありません）';
+      const lv = /^附則|（附則）/.test(r.at) ? '要確認' : '誤り', note = lv === '誤り' ? '' : '（改正の附則が、当時の番号を指している場合は問題ありません）';
       if (r.bad) { row.state = '照合'; none('誤り', d, r.key || String(parseInt(r.u.art.key, 10) + (/^次/.test(r.raw) ? 1 : -1)), r.at, r.raw, r.bad); return; }          // 前条・次条がないときは、あるはずの番号で調べる
       const T = byId[r.docId]; if (!T.arts.length) { row.to = '（条を読み取れない文書）'; row.law = (T.title || T.id) + '（登録済みですが、条を読み取れません）'; return; }
       row.state = '照合';
@@ -502,15 +503,20 @@ function totsugo(input) {
       const bodies = side.map(function (g) { const D = byId[g.docId], b = D && D.arts[D.index[g.key]]; return !b ? '' : (g.para && b.paras[g.para - 1] ? b.caption + paraWith(b, g.para) : b.full); });
       if (side.some(function (g) { return g.docId === '外部'; })) return; const body = bodies.join('\n') + '\n' + noOkuri(bodies.join('\n'));
       const words = claimedWords(r), miss = words.filter(function (w) { return !said(body, w); }), elsewhere = [];
+      /** 引用した項（号があれば柱書とその号）だけの文章。paraWith で足す前の項は含めない */
+      const narrow = function () { return side.map(function (g) { const D = byId[g.docId], b = D && D.arts[D.index[g.key]]; return !b ? '' : b.caption + (g.para && b.paras[g.para - 1] ? [b.paras[g.para - 1]] : b.paras).map(function (q) { return !g.item ? paraText(q) : q.text + q.items.filter(function (i) { return i.n === g.item; }).map(function (i) { return i.text; }).join(''); }).join(''); }).join('\n'); };
       if (r.item) {          // 号を引く引用の語は、柱書とその号で確かめる。ほかの号にある語は、号の番号の取り違えかもしれない
-        const ps = p ? [p] : a.paras, narrow = side.map(function (g) { const D = byId[g.docId], b = D && D.arts[D.index[g.key]]; return !b ? '' : b.caption + (g.para && b.paras[g.para - 1] ? [b.paras[g.para - 1]] : b.paras).map(function (q) { return !g.item ? paraText(q) : q.text + q.items.filter(function (i) { return i.n === g.item; }).map(function (i) { return i.text; }).join(''); }).join(''); }).join('\n');
+        const ps = p ? [p] : a.paras, own = narrow();
         const head = r.text.slice(r.end).replace(/^(?:の規定(?:による|により|に基づく|に基づき)|[にで]規定する|に基づく|に掲げる|の)/, '').split(/と|に係る|に関する|に対する|に伴う|、|。/)[0];          // その号の中身を指すのは、引用の直後の語だけ
         words.forEach(function (w) {
-          if (head.indexOf(w) < 0 || miss.indexOf(w) >= 0 || said(narrow + '\n' + noOkuri(narrow), w)) return;
+          if (head.indexOf(w) < 0 || miss.indexOf(w) >= 0 || said(own + '\n' + noOkuri(own), w)) return;
           const at = [].concat.apply([], ps.map(function (q) { return q.items.filter(function (i) { return i.n !== r.item && noOkuri(i.text).indexOf(noOkuri(w)) >= 0; }).map(function (i) { return gName(i.n); }); }));
           if (at.length) { miss.push(w); elsewhere.push('「' + w + '」は' + uniq(at).slice(0, 3).join('、') + 'にあります'); }
         });
       }
+      // 下位の定めへの委任は、引用した所そのものに書いてあるはず
+      const dl = (r.text.slice(r.end).match(/^の([一-龠]{0,8}(?:政令|省令|府令|規則|条例))で定める/) || [])[1];
+      if (dl && words.indexOf(dl) >= 0 && miss.indexOf(dl) < 0 && !said(narrow(), dl)) miss.push(dl);
       if (miss.length) {
         const c = T.index[r.key];
         const near = T.arts.map(function (x, i) { return { x: x, i: i }; }).filter(function (o) { return o.i !== c && claimedWords(r).every(function (w) { return o.x.full.indexOf(w) >= 0 || o.x.full.indexOf(w.slice(0, 2)) >= 0; }); })
@@ -612,8 +618,10 @@ function checkMoved(d, byId, add, moves) {
       return;
     }
     const P = M.paras[old.para];
+    // 「第2項から前項まで」は、間に項が増えても範囲が正しく伸びる
+    const upTo = function (x) { return x.raw === '前項' && /から$/.test(x.text.slice(0, x.start)) && /^まで/.test(x.text.slice(x.end)); };
     if (P === null) { if (r.para === old.para) add('要確認', r.at, '改正による項ずれ', r.label, '引用していた旧' + was + 'に当たる項が、新版にありません' + tail); return; }
-    if (P && r.para !== P.n) { add(stillP ? lv : '要確認', r.at, '改正による項ずれ', r.label, '引用していた旧' + lab(r, old.key, old.para) + 'は、新版では第' + P.n + '項です' + tail, lab(r, M.key, P.n)); return; }
+    if (P && r.para !== P.n && !(r.para > P.n && upTo(r0) && upTo(old))) { add(stillP ? lv : '要確認', r.at, '改正による項ずれ', r.label, '引用していた旧' + lab(r, old.key, old.para) + 'は、新版では第' + P.n + '項です' + tail, lab(r, M.key, P.n)); return; }
     if (P && old.item && r.item) { const z = P.items[old.item]; if (z === null) { if (r.item === old.item) add('要確認', r.at, '改正による号ずれ', r.label, '引用していた旧' + was + 'に当たる号が、新版にありません' + tail); } else if (z && z !== r.item) add(r.item === old.item ? lv : '要確認', r.at, '改正による号ずれ', r.label, '引用していた旧' + gName(old.item) + 'は、新版では' + gName(z) + 'です' + tail, lab(r, M.key, P.n, z)); }
   };
   if (O) {
@@ -1638,7 +1646,7 @@ function egovNote(d) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-31a';
+const VERSION = '2026-12-31b';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
