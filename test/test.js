@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'コード.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({});
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, verifyRule, verifyNum, consts, probe, nearNames, SAMPLE, SAMPLE2 };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, verifyRule, verifyNum, consts, probe, nearNames, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -63,7 +63,36 @@ test('途中の改正附則は点検せず、最初と最後を点検する', fu
   only(run(doc('第１条　あ。\n附　則\n第７条による。\n附　則\n第８条による。\n附　則\n第９条による。')), ['要確認 / A / 附則 / 引用先なし / 第7条', '要確認 / A / 附則（3番目） / 引用先なし / 第9条']);
 });
 
+test('D1-Law形式の改正履歴「追加〔平成25年条例28号〕」を、本文に混ぜない', function () {
+  const H = '〔平成25年条例28号〕', d = X.parseDoc(doc('第１条　あ。\n追加' + H + '\n２　い。一部改正〔平成13年条例２号・25年28号〕\n第２条　次のとおり。\n(1)　う\n(2)　削除' + H + '\n旧第３条繰上・一部改正' + H + '\n第３条　削除' + H + '\n第４条　え〔お〕。'));
+  assert.deepStrictEqual(Array.from(d.arts, function (a) { return a.key + ':' + a.full; }), ['1:あ。い。', '2:次のとおり。う削除', '3:削除', '4:え〔お〕。']);
+});
+test('読替え表の行を、この文書の条や引用として読まない', function () {
+  const T = '（読替え）\n第２条　条例第43条第１項の規定により手続を行う場合の技術的読替えは、次の表のとおりとする。\n左欄\t中欄\t右欄\n第６条の２第１項\t事業者\t都市計画決定権者\n第７条\t前条\t第６条の２\n第３条\t別表第１\t別表第２\n別表第１\t第８条関係\t第９条関係\n';
+  const r = run(doc('（趣旨）\n第１条　あ。\n' + T + '２　前項の規定による。\n（委任）\n第３条　前条第２項による。\n附　則\nこの規則は、公布の日から施行する。'));
+  only(r, []); assert.deepStrictEqual(Array.from(r.docs[0].arts, function (a) { return a.key + '-' + a.paras.length; }), ['1-1', '2-2', '3-1']); assert.strictEqual(r.docs[0].zones.length, 0);
+});
+
+test('表の後に、見出しのない条が続いても読む', function () {
+  ['次の表の上欄に掲げる区分に応じ、同表の下欄に掲げる額とする。', '技術的読替えは、次の表のとおりとする。'].forEach(function (t) {
+    assert.deepStrictEqual(Array.from(X.parseDoc(doc('（基準）\n第１条　基準は、' + t + '\n第９条\tい\nあ\tう\n第２条　前条による。')).arts, function (a) { return a.key; }), ['1', '2']);
+  });
+});
+
 console.log('引用');
+test('「同条」は、間に「前項」があっても、直前に出てきた条を指す', function () {
+  const t = '第１条　あ。\n２　い。\n３　う。\n４　前条の規定による。\n第２条　え。\n２　第１条第２項から第４項までの規定は、前項の規定により説明会を開く場合について準用する。この場合において、同条第４項中「前条」とあるのは、「第２条」と読み替えるものとする。';
+  only(run(doc(t)), ['誤り / A / 第1条第4項 / 引用先なし / 前条']);
+  assert.deepStrictEqual(found(run(doc(t.replace('同条第４項', '同条第５項')))).filter(function (x) { return /第2条第2項/.test(x); }), ['誤り / A / 第2条第2項 / 引用先なし / 第1条第5項']);
+});
+test('「同項」は、直前に出てきた項を指す', function () {
+  const t = '第１条　あ。\n２　次のとおり。\n(1)　い\n第２条　第１条第２項の規定により第２条の申請をした者は、同項第１号による。';
+  only(run(doc(t)), []); only(run(doc(t.replace('同項第１号', '同項第２号'))), ['誤り / A / 第2条 / 引用先なし / 第1条第2項第2号']);
+});
+test('外部の法令の「第2章第1節（第3条を除く。）」の括弧の中は、その法令の条とみなす', function () {
+  only(run(doc('第１条　この節の規定は、法第２章第１節（第３条の７に規定する案に係る部分を除く。）又は乙県条例（平成10年乙県条例第42号。以下「県条例」という。）第２章第１節（第３条の11及び第３条の12を除く。）の規定により手続を行う事業には、適用しない。\n第２条　県条例による。')), []);
+  only(run(doc('第１条　第２章（第９条を除く。）の規定による。')), ['誤り / A / 第1条 / 引用先なし / 第9条']);
+});
 test('施行令・規程・協定書などの条を、この文書の条と取り違えない', function () {
   only(run(doc('第１条　地方自治法施行令第167条の４及び甲市処務規程第５条による。\n第２条　地方自治法施行令（昭和22年政令第16号。以下「令」という。）第10条及び令第12条第２項による。\n第３条　協定書第８条、契約約款第20条及び建築基準第９条による。')), []);
 });
@@ -168,6 +197,14 @@ test('条文が変わると、質問の番号も変わる（古い回答を別�
   const ids = function (t) { const r = run(doc(t)); return Array.from(X.buildQuestions(r.docs, r), function (q) { return q.id; }); };
   const a = ids('第１条　あ。\n第２条　第１条による。'), b = ids('第１条　うう。\n第２条　第１条による。');
   assert.strictEqual(a.length, 1); assert.strictEqual(b.length, 1); assert.notStrictEqual(a[0], b[0]);
+});
+
+console.log('一括出力');
+test('指摘・読み取り・引用・本文を、1つの文にまとめる', function () {
+  const src = [doc('（趣旨）\n第１条　あ。\n第２条　次のとおり。\n(1)　い\n第３条　前項による。第９条による。')], r = X.totsugo(src);
+  const o = { ver: 'v1', name: '試し', at: '2026-01-02 03:04', docs: src, res: r, tables: [{ name: '引用一覧', rows: [['箇所', '引用'], ['第3条', 'あ\tい\nう']] }], smt: ['(assert true)'] }, t = X.buildReport(o);
+  ['試し', 'v1', '2026-01-02 03:04', '誤り 2件', '[誤り] A 第3条 ／ 引用先なし ／ 第9条', '第2条\t1\t1\t', '第3条\tあ い う', '(assert true)', '第１条　あ。'].forEach(function (w) { assert.ok(t.indexOf(w) >= 0, 'ない: ' + w + '\n' + t); });
+  const u = X.buildReport(Object.assign({}, o, { off: { 条文の本文: true, 引用一覧: true } })); assert.ok(u.indexOf('第１条　あ。') < 0 && u.indexOf('あ い う') < 0 && u.indexOf('第9条') > 0);
 });
 
 console.log('見本');
