@@ -1,0 +1,13 @@
+{
+  "name": "law_solver",
+  "private": true,
+  "description": "例規チェック（Google Apps Script）を clasp で反映するための設定。アプリ本体は コード.gs と index.html だけ",
+  "scripts": {
+    "test": "node test/test.js && node test/deploy-test.js",
+    "login": "clasp login",
+    "setup": "node tools/deploy.js setup",
+    "deploy": "node tools/deploy.js"
+  },
+  "engines": { "node": ">=20" },
+  "devDependencies": { "@google/clasp": "3.4.1" }
+}

@@ -1,0 +1,6 @@
+node_modules/
+# 設置先ごとに違うもの、認証の情報
+.clasp.json
+.clasprc.json
+appsscript.json
+.clasp-backup/
