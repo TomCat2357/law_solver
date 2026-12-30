@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({});
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -506,6 +506,69 @@ test('一括出力の始めに、検査した範囲と、人が確かめるも�
   const o = { ver: 'v', name: '', at: '', docs: [{ id: 'A', title: '甲', text: '第１条　あ。' }], res: r, tables: [{ name: 'AI確認で人が確かめるもの', rows: [['箇所', '理由'], ['A 第2条', 'AIの回答は「誤り」']] }, { name: '指摘', rows: [[]] }, { name: '引用一覧', rows: [['箇所'], ['あ']] }], scope: ['矛盾検査：誤り 0件、要確認 1件', '条件表：3行のうち1行は検査に使っていません（R2）'] };
   const L = X.buildReport(o).split('\n'), i = function (s) { return L.findIndex(function (l) { return l.indexOf(s) === 0; }); };
   assert.ok(i('矛盾検査：誤り 0件') > 0 && i('矛盾検査：誤り 0件') < i('## 読み取り')); assert.ok(i('条件表：3行のうち1行') < i('## 読み取り')); assert.ok(i('## AI確認で人が確かめるもの　1件') < i('## 読み取り')); assert.strictEqual(L.filter(function (l) { return /^## AI確認で人が確かめるもの/.test(l); }).length, 1);
+});
+
+console.log('Fableの検証で見つかった不具合');
+test('長い別表を2回に分けて渡したとき、後の回答で前の回答の行を消さない', function () {
+  const o = { L: [], prem: [], notes: [], docs: run(doc('第１条　別表のとおり。\n別表第１\n５の項　道路\n800の項　鉄道')).docs, K: ['ID', '文書', '箇所', '式', '覆う規定', '原文'], key: '数値', at: ['A 別表1'], live: ['m1', 'm2'] }, t = function (id, at) { return [{ 数値: [{ ID: id, 文書: 'A', 箇所: at, 式: id, 原文: '' }] }]; }, ids = function () { return o.L.map(function (r) { return r.ID; }); };
+  X.mergeRows(Object.assign({ mk: ['m1'] }, o), t('N1', '別表1の5の項')); X.mergeRows(Object.assign({ mk: ['m2'] }, o), t('N2', '別表1の800の項')); assert.deepStrictEqual(ids(), ['N1', 'N2']);
+  X.mergeRows(Object.assign({ mk: ['m1'] }, o), t('N3', '別表1の5の項')); assert.deepStrictEqual(ids(), ['N2', 'N3']);      // 同じ依頼をやり直したら、その分だけ入れ替える
+  X.mergeRows(Object.assign({}, o, { mk: ['m9'], live: ['m9'] }), t('N4', '別表1の1の項')); assert.deepStrictEqual(ids(), ['N4']);      // 条文が変わった前の下書きは消す
+});
+test('番号のない別表の中の号や、「別表第1 2の項」を、正しい段落に当てる', function () {
+  const at = function (t, a) { const u = X.findUnit(run(doc(t)).docs[0], a); return u ? u.at : 'なし'; };
+  assert.strictEqual(at('第１条　別表のとおり。\n別表（第1条関係）\n(1)　会館\n(2)　体育館', '別表第1号'), '別表');
+  const T = '第１条　別表第１、別表第２及び別表第12による。\n別表第１\n２の項　道路\n別表第２\n鉄道\n別表第12\n空港';
+  assert.strictEqual(at(T, '別表第1 2の項'), '別表1'); assert.strictEqual(at(T, '別表第12'), '別表12'); assert.strictEqual(at(T, '別表第1の2の項'), '別表1');
+  const B = '第１条　別表第１及び別表第１の２による。\n別表第１\n２の項　道路\n別表第１の２\n鉄道'; assert.strictEqual(at(B, '別表1の2の項'), '別表1'); assert.strictEqual(at(B, '別表第1の2'), '別表1の2'); assert.strictEqual(at(B, '別表1の2の3の項'), '別表1の2');
+});
+test('空白の原因が、覆う規定の条件にあるときは、「遅れて始まる場合だけ」とせず、前提の案も出さない', function () {
+  const r = shown([rule({ 区分: '権限', 条件: '廃止 でない', 開始: '公告日', 終了: '' }), rule({ ID: 'R2', 主体: '住民', 行為: '意見提出', 区分: '権限', 開始: '公告日+7', 終了: '公告日+30', 覆う規定: 'R1' })]).filter(function (x) { return /空白/.test(x.k); })[0];
+  assert.ok(r && !/遅れて/.test(r.msg), r && r.msg); assert.deepStrictEqual(r.fix, []);
+});
+test('知らない関数の形の式を、1つの名前として通さない', function () {
+  ['いずれか遅い方(公告日,通知日)', '遅い日（公告日、通知日）'].forEach(function (t) { assert.throws(function () { X.parseDate(t); }, null, t); });
+  const D = run(doc('第１条　補助額を定める。')).docs; assert.notStrictEqual(X.verifyNum({ 文書: 'A', 箇所: '第1条', 項目: '補助額', 単位: '円', 区分: '算定', 条件: '', 式: '合計(設置費,工事費) * 1/2', 原文: '補助額を定める' }, D, {}), 'OK');
+  assert.deepStrictEqual(plain(X.parseDate('縦覧満了日（準備書）+14')), { k: 'add', a: { k: 'ev', e: '縦覧満了日（準備書）' }, n: 14 });
+});
+test('「ならば発生(…)でない」は、空白がなくても読む', function () {
+  ['廃止 ならば 発生(完了告示日) でない', '廃止 ならば発生(完了告示日) でない', '廃止ならば発生（完了告示日）でない'].forEach(function (t) { const p = [{ 式: t }], M = X.buildModel([rule({ 終了: '完了告示日' })], p); assert.deepStrictEqual(Array.from(M.errors), [], t); assert.ok(kinds([rule({ 終了: '完了告示日' })], p).indexOf('終わりなし R1') >= 0, t); assert.ok(X.premOk(p[0], '条件'), t); });
+});
+test('別の行為の期間の終わりや、「工事を施行する」を理由に、「終わりなし」を見落とさない', function () {
+  const K = function (L) { return kinds(L).filter(function (k) { return !/逆転/.test(k); }); };
+  assert.deepStrictEqual(K([rule({ 行為: '工事に着手する', 区分: '禁止', 開始: '縦覧開始日', 終了: '' }), rule({ ID: 'R2', 主体: '住民', 行為: '意見書を提出する', 区分: '権限', 開始: '縦覧開始日', 終了: '縦覧満了日+14' })]), ['終わりなし R1']);
+  assert.deepStrictEqual(K([rule({ 行為: '縦覧に供する', 開始: '縦覧開始日', 終了: '' }), rule({ ID: 'R2', 主体: '住民', 行為: '意見書を提出する', 区分: '権限', 開始: '縦覧開始日', 終了: '縦覧満了日+14' })]), []);
+  assert.deepStrictEqual(K([rule({ 行為: '工事を施行する', 区分: '禁止', 終了: '' })]), ['終わりなし R1']); assert.deepStrictEqual(K([rule({ 主体: '条例', 行為: '施行する', 開始: '施行日', 終了: '' })]), []);
+});
+test('名前から決めた前提が、書いてある前提とぶつかるときは、書いてある方を使う', function () {
+  const M = X.buildModel([rule({ 開始: '更新日', 終了: '更新満了日' })], [{ 式: '更新満了日 < 更新日' }]);
+  assert.deepStrictEqual(Array.from(M.auto), []); assert.ok(Array.from(M.notes).some(function (n) { return /更新日 <= 更新満了日/.test(n); })); assert.ok(kinds([rule({ 開始: '更新日', 終了: '更新満了日' })], [{ 式: '更新満了日 < 更新日' }]).every(function (k) { return !/前提/.test(k); }));
+});
+test('確認済みの行と箇所の書き方だけが違う下書きを重ねて入れない。注が文字列でも受け取る', function () {
+  const o = { L: [{ ID: 'N1', 文書: 'A', 箇所: '別表1の2の項', 式: '1', 原文: '', 済: true }], prem: [], notes: [], docs: run(doc('第１条　別表第１による。\n別表第１\n２の項　道路')).docs, K: ['ID', '文書', '箇所', '式', '原文'], key: '数値', at: ['A 別表1'] };
+  const r = X.mergeRows(o, [{ 数値: [{ ID: 'N9', 文書: 'A', 箇所: '別表第1の2の項', 式: '2', 原文: '' }], 注: '端数の扱いは別に定める' }]); assert.deepStrictEqual([o.L.length, r.kept, o.notes], [1, 1, ['端数の扱いは別に定める']]);
+});
+test('正しい条文を、書き誤りとしない', function () {
+  ['建築物の柱又ははりは、耐火構造とする。', '申請者の父又ははは、届け出る。', '敷地ががけに接する場合は、擁壁を設ける。', '周辺ににおいが漏れないようにする。', '手数料の額は、ごみ袋1つ当たり、50円とする。', '手数料は、1ます当たり月額100円とする。', '次の者とする。\n(1)　ア）体育館　イ）公民館', 'a）及びb）に掲げる者とする。',
+    '第2条第1項において準用する第１条又は第2条第2項において準用する第１条の規定に違反した者', '前条の規定において準用する第１条の規定による。'].forEach(function (t) { assert.deepStrictEqual(typo(t), [], t); });
+  assert.deepStrictEqual(typo('届出書は市長がが定める。'), ['誤り 第2条 がが']); assert.deepStrictEqual(typo('前項第３号第１号に掲げる場合'), ['誤り 第2条 前項第3号第1号']);
+});
+test('ほかの箇所で「第○条において準用する」と書いている文書の、「の規定において準用する」を知らせる', function () {
+  assert.deepStrictEqual(typo('前条第1項において準用する。\n２　前項において準用する第１条による。\n３　第１条の規定において準用する。', '表記のゆれ'), ['字句 第2条第3項 の規定において準用']);
+});
+test('正しい条文を、見出し・定義・数値・表記のゆれで指摘しない', function () {
+  const k = function (t, w) { return Array.from(run(doc(t)).findings).filter(function (f) { return f.kind === w; }).map(function (f) { return f.at + ' ' + f.target; }); };
+  assert.deepStrictEqual(k('（使用期間）\n第１条　施設を使用できる期間は１年とし、使用時間を超えてはならない。\n第２条　使用時間は、午前９時からとする。使用時間を守る。', '見出し'), []);
+  assert.ok(!Array.from(run(doc('第１条　「都市計画事業」とは、事業をいう。都市計画事業を行う。都市計画事業とする。\n第２条　都市計画事業による。\n別表\n都市計画に定める事業（以下「都市計画対象事業」という。）')).findings).some(function (f) { return /が入っています/.test(f.reason); }));
+  assert.deepStrictEqual(k('第１条　敷地の面積が500平方メートル以上のものとする。\n２　前項の敷地が1,000平方メートルを超える場合は、届け出る。', '数値'), []);
+  assert.deepStrictEqual(k('第１条　事業の計画の変更をする。事業の計画の変更をし、事業の計画の変更とし、事業の計画の変更による。\n第２条　補助事業計画の変更をする。', '表記のゆれ'), []);
+});
+test('別表の読替えは、別表が省略されているときや、語が2行に分かれているときに指摘しない', function () {
+  const t = function (w, body) { return Array.from(run(doc('第１条　別表第１による。\n第２条　別表第１中「' + w + '」とあるのは、「別の者」とする。\n別表第１（第１条関係）\n' + body)).findings).filter(function (f) { return f.kind === '読替え'; }).length; };
+  assert.deepStrictEqual([t('100円', '（略）'), t('市内に住所を有する者', '市内に住所を\n有する者　100円'), t('市外の者', '市内に住所を\n有する者　100円')], [0, 0, 1]);
+});
+test('起こる例の日は、0日目より前にしない', function () {
+  const L = [rule({ 開始: '', 終了: '着手日-30' }), rule({ ID: 'R2', 開始: '', 終了: '着手日-14' })], e = shown(L)[0]; assert.strictEqual(e.k, '要確認 期限の食い違い R1 と R2'); assert.strictEqual(e.ex, '着手日=30日目');
 });
 
 console.log('見本');
