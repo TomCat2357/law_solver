@@ -9,7 +9,7 @@ let n = 0, ng = 0;
 function test(name, state, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reiki-test-')), W = path.join(dir, 'repo'), C = path.join(W, 'node_modules/@google/clasp');
   ['tools', 'test', 'node_modules/@google/clasp'].forEach(function (x) { fs.mkdirSync(path.join(W, x), { recursive: true }); });
-  ['コード.gs', 'index.html', 'tools/deploy.js'].forEach(function (f) { fs.copyFileSync(path.join(SRC, f), path.join(W, f)); });
+  ['code.gs', 'index.html', 'tools/deploy.js'].forEach(function (f) { fs.copyFileSync(path.join(SRC, f), path.join(W, f)); });
   fs.writeFileSync(path.join(W, 'test/test.js'), state.badTest ? 'process.exit(1)' : "console.log('全件成功')"); fs.writeFileSync(path.join(C, 'package.json'), '{"bin":{"clasp":"fake.js"}}'); fs.writeFileSync(path.join(C, 'fake.js'), FAKE);
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(Object.assign({ dep: D, files: { 'コード.gs': '//旧', 'index.html': '旧', 'appsscript.json': '{"timeZone":"Asia/Tokyo","webapp":{"executeAs":"USER_ACCESSING","access":"DOMAIN"}}' } }, state)));
   const run = function () { const r = spawnSync(process.execPath, [path.join(W, 'tools/deploy.js')].concat([].slice.call(arguments)), { encoding: 'utf8', env: Object.assign({}, process.env, { FAKE: dir }) }); return { code: r.status, out: r.stdout + r.stderr }; };
@@ -29,7 +29,7 @@ test('設定の前・URLの誤り・別のプロジェクトのURLでは、何�
 });
 const conf = function (t) { fs.writeFileSync(path.join(t.W, '.clasp.json'), JSON.stringify({ scriptId: S, deploymentId: D })); };
 test('テストに失敗したら反映しない', { badTest: true }, function (t) { conf(t); assert.strictEqual(t.run().code, 1); assert.deepStrictEqual(t.log(), []); });
-test('Apps Script にだけあるファイルを、黙って消さない', { files: { 'コード.gs': '', 'メモ.gs': '', 'appsscript.json': '{}' } }, function (t) { conf(t); const r = t.run(); assert.strictEqual(r.code, 1); assert.ok(/メモ\.gs/.test(r.out)); assert.deepStrictEqual(t.log(), ['pull']); });
+test('Apps Script にだけあるファイルを、黙って消さない', { files: { 'code.gs': '', 'メモ.gs': '', 'appsscript.json': '{}' } }, function (t) { conf(t); const r = t.run(); assert.strictEqual(r.code, 1); assert.ok(/メモ\.gs/.test(r.out)); assert.deepStrictEqual(t.log(), ['pull']); });
 test('公開の設定がなければ、一番狭い範囲にして知らせる', { files: { 'Code.gs': '', 'index.html': '', 'appsscript.json': '{}' } }, function (t) { conf(t); const r = t.run(); assert.strictEqual(r.code, 0, r.out); assert.strictEqual(t.pushed().m.webapp.access, 'MYSELF'); assert.ok(/一番狭い範囲/.test(r.out)); });
 test('ログインしていないとき・送信に失敗したときに、状態を知らせて止まる', { fail: 'push', msg: 'No credentials found.' }, function (t) { conf(t); const r = t.run(); assert.strictEqual(r.code, 1); assert.ok(/前の版のまま/.test(r.out) && /npm run login/.test(r.out)); assert.deepStrictEqual(t.log(), ['pull', 'push']); });
 console.log('\n' + n + '件中 ' + (n - ng) + '件成功'); process.exit(ng ? 1 : 0);

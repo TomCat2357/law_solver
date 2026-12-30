@@ -1,6 +1,6 @@
 ﻿# 例規チェック デプロイスクリプト (PowerShell版)
 #
-# コード.gs と index.html を clasp で Apps Script に送り、いまの Web アプリを新しい版に替えます（URL は変わりません）。
+# code.gs と index.html を clasp で Apps Script に送り、いまの Web アプリを新しい版に替えます（URL は変わりません）。
 #   dist/           … 送るファイル一式（毎回作り直す。git 管理外）
 #   .clasp-backup/  … 反映する直前に Apps Script にあった内容（1回分。git 管理外）
 # 公開の設定（appsscript.json）は Apps Script 側のものを毎回取り寄せて使うので、-ExecuteAs / -Access を付けない限り変わりません。
@@ -36,14 +36,14 @@ $BackupDir = Join-Path $RepoRoot ".clasp-backup"
 $ClaspJsonPath = Join-Path $RepoRoot ".clasp.json"   # 送り先（scriptId）と更新する Web アプリ（deploymentId）。npm run deploy と共用
 $LocalClasp = Join-Path $RepoRoot "node_modules/@google/clasp/build/src/index.js"   # npm install で入れた clasp
 $UseLocalClasp = -not (Get-Command clasp -ErrorAction SilentlyContinue)
-$SourceFiles = @("コード.gs", "index.html")
-$KnownFiles = @("コード.gs", "Code.gs", "index.html", "appsscript.json")
+$SourceFiles = @("code.gs", "index.html")
+$KnownFiles = @("code.gs", "コード.gs", "index.html", "appsscript.json")   # コード.gs は以前の名前。送ると code.gs に替わる
 
 function Show-Help {
     @"
 Usage: .\deploy.ps1 [options]
 
-コード.gs と index.html を clasp で Apps Script に送り、いまの Web アプリを新しい版に替えます（URL は変わりません）。
+code.gs と index.html を clasp で Apps Script に送り、いまの Web アプリを新しい版に替えます（URL は変わりません）。
 テスト（test/test.js）に失敗したときは、何も送りません。
 
 最初の1回だけ:
@@ -181,7 +181,7 @@ if ($WhatIf) {
 if ($Copy) {
     $copyName = if ($Copy -eq "code") { $SourceFiles[0] } else { $SourceFiles[1] }
     Set-Clipboard -Value ([System.IO.File]::ReadAllText((Join-Path $RepoRoot $copyName), [System.Text.Encoding]::UTF8))
-    Write-Host "[OK] $copyName の内容をクリップボードへコピーしました。コード.gs と index.html は、必ず両方を貼り替えてください" -ForegroundColor Green
+    Write-Host "[OK] $copyName の内容をクリップボードへコピーしました。code.gs と index.html は、必ず両方を貼り替えてください" -ForegroundColor Green
     exit 0
 }
 

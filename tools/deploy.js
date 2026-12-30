@@ -3,7 +3,7 @@
 //   反映:      npm run deploy
 const fs = require('fs'), os = require('os'), path = require('path'), { spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..'), CONF = path.join(ROOT, '.clasp.json'), BACKUP = path.join(ROOT, '.clasp-backup');
-const FILES = ['コード.gs', 'index.html'], KNOWN = FILES.concat(['Code.gs', 'appsscript.json']);
+const FILES = ['code.gs', 'index.html'], KNOWN = FILES.concat(['コード.gs', 'Code.gs', 'appsscript.json']);   // コード.gs は以前の名前。送ると code.gs に替わる
 const WHO = { MYSELF: '自分だけ', DOMAIN: '組織内の全員', ANYONE: 'Googleアカウントを持つ全員', ANYONE_ANONYMOUS: '全員（ログイン不要）' }, AS = { USER_ACCESSING: 'アクセスしているユーザー', USER_DEPLOYING: '自分（デプロイした人）' };
 
 function stop(t) { console.error('\n中止しました。' + t); process.exit(1); }
