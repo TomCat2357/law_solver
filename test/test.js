@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({});
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -585,4 +585,59 @@ test('見本（金額）の指摘と矛盾', function () {
   assert.deepStrictEqual(Array.from(N.jobs).filter(function (j) { return !j.ok && X.probe(j.f, N.units); }).map(function (j) { return j.kind + ' ' + j.ids; }),
     ['額の逆転 N1 と N2', '上限を超える N2 と N4', '上限を超える N3 と N4', '区分の空白 N1 と N2 と N3', '基準の食い違い N5 と N6']);
 });
+console.log('e-Govからの取込み');
+{ // 短い名前を、この中だけで使う
+/** 本文の木を短く書く。E('タグ', 属性, 子...) */
+const E = function (tag, attr) { return { tag: tag, attr: attr || {}, children: [].slice.call(arguments, 2) }; };
+const S = function (t) { return E('Sentence', null, t); };
+const para = function (num, label, text) { return E.apply(null, ['Paragraph', { Num: num }, E('ParagraphNum', null, label), E('ParagraphSentence', null, S(text))].concat([].slice.call(arguments, 3))); };
+const art = function (num, title, caption) { return E.apply(null, ['Article', { Num: num }, caption ? E('ArticleCaption', null, caption) : E('ArticleCaption'), E('ArticleTitle', null, title)].concat([].slice.call(arguments, 3))); };
+const item = function (title, cols) { return E.apply(null, ['Item', {}, E('ItemTitle', null, title), E.apply(null, ['ItemSentence', null].concat(cols))].concat([].slice.call(arguments, 2))); };
+const tr = function () { return E.apply(null, ['TableRow', null].concat([].slice.call(arguments).map(function (t) { return E('TableColumn', null, S(t)); }))); };
+const LAW = E('Law', null, E('LawNum', null, '令和元年法律第一号'), E('LawBody', null,
+  E('LawTitle', null, 'テスト法'), E('TOC', null, E('TOCLabel', null, '目次')),
+  E('MainProvision', null, E('Chapter', { Num: '1' }, E('ChapterTitle', null, '第一章　総則'),
+    art('1', '第一条', '（目的）', para('1', '', E('Ruby', null, '瑕疵', E('Rt', null, 'かし'))), para('2', '２', '次のとおり。',
+      item('一', [E('Column', null, S('用語')), E('Column', null, S('意味'))], E('Subitem1', null, E('Subitem1Title', null, 'イ'), E('Subitem1Sentence', null, S('細目')))),
+      item('二', [S('本文。'), S('ただし、例外。')]))),
+    art('1_2', '第一条の二', '', para('1', '', '次の表による。', E('TableStruct', null, E('Table', null, tr('区分', '額'), tr('甲', ''))))),
+    art('2:4', '第二条から第四条まで', '', para('1', '', '削除')),
+    art('5', '第五条', '', para('1', '', '古い書き方。'), para('2', '', '番号のない項。')))),
+  E('SupplProvision', null, E('SupplProvisionLabel', null, '附　則'), para('1', '', '公布の日から施行する。')),
+  E('SupplProvision', { AmendLawNum: '令和二年法律第二号' }, E('SupplProvisionLabel', null, '附　則'), para('1', '', '改正附則。')),
+  E('AppdxTable', null, E('AppdxTableTitle', null, '別表第一'), E('RelatedArticleNum', null, '（第一条関係）'), E('TableStruct', null, E('Table', null, tr('甲', '一')))),
+  E('AppdxStyle', null, E('AppdxStyleTitle', null, '様式第一'), E('StyleStruct', null, E('Style', null, E('Fig', { src: './a.pdf' }))))));
+
+test('本文の木を文章にし、読み直した数が合う', function () {
+  const o = X.egovRead(LAW);
+  assert.strictEqual(o.text, ['第一章　総則', '（目的）', '第一条　瑕疵', '２　次のとおり。', '一　用語　意味', 'イ　細目', '二　本文。ただし、例外。',
+    '第一条の二　次の表による。', '区分\t額', '甲\t', '第二条から第四条まで　削除', '第五条　古い書き方。', '２　番号のない項。', '附　則', '公布の日から施行する。',
+    '別表第一（第一条関係）', '甲\t一', '様式第一', '［図］'].join('\n'));
+  assert.deepStrictEqual(plain(o.n), [6, 8, 2]); assert.strictEqual(o.amends, 1);
+  const d = X.parseDoc(doc(o.text));
+  assert.deepStrictEqual(plain(X.egovDiff(o.n, doc(o.text))), []);
+  assert.deepStrictEqual(Array.from(d.arts, function (a) { return a.key; }), ['1', '1の2', '2', '3', '4', '5']);
+  assert.deepStrictEqual(Array.from(d.zones), ['別表1', '様式1']);
+  assert.deepStrictEqual(plain(X.egovDiff([7, 8, 1], doc(o.text))), ['条が1つ少ない（e-Gov 7、読み取り 6）', '号が1つ多い（e-Gov 1、読み取り 2）']);
+});
+test('e-GovのURLと法令IDを読み、ほかは断る', function () {
+  const id = '345AC0000000137', u = 'https://laws.e-gov.go.jp/law/' + id, rev = '20250601_504AC0000000068';
+  [id, u, u + '/', u + '#Mp-Ch_1', u + '?tab=x', ' ' + u + ' '].forEach(function (s) { assert.deepStrictEqual(plain(X.egovRef(s)), { id: id, rev: '' }, s); });
+  assert.deepStrictEqual(plain(X.egovRef(u + '/' + rev + '#x')), { id: id, rev: rev });
+  assert.strictEqual(X.egovRef('321CONSTITUTION').id, '321CONSTITUTION');
+  ['', '民法', '345AC000000013', id + '/' + rev, id + '?asof=2020-01-01', 'https://example.com/law/' + id, 'https://laws.e-gov.go.jp.example.com/law/' + id, u + '/../../x', 'https://laws.e-gov.go.jp/law/../' + id, 'http://laws.e-gov.go.jp/law/' + id, u + 'x']
+    .forEach(function (s) { assert.strictEqual(X.egovRef(s), null, s); });
+});
+test('略称は、いまある略称と重ならない', function () {
+  assert.strictEqual(X.egovName('Act', []), '法'); assert.strictEqual(X.egovName('Act', ['法', '法2']), '法3'); assert.strictEqual(X.egovName('Act', ['法'], true), '旧法');
+  assert.strictEqual(X.egovName('CabinetOrder', ['法']), '令'); assert.strictEqual(X.egovName('MinisterialOrdinance', ['規則']), '規則2');
+});
+test('出典は一括出力に残り、本文を直すとそう書く', function () {
+  const d = doc('第１条　あ。', { src: { num: '令和元年法律第一号', date: '2020-04-01', url: 'https://laws.e-gov.go.jp/law/345AC0000000137', got: '2026-01-02', mk: X.mark('第１条　あ。') } });
+  assert.ok(/出典：e-Gov法令検索（令和元年法律第一号、/.test(X.egovNote(d))); assert.ok(X.egovNote(d).indexOf('変更あり') < 0); assert.ok(/取込み後に変更あり/.test(X.egovNote(Object.assign({}, d, { text: '第１条　い。' }))));
+  const o = { ver: 'v', name: '', at: '', docs: [d], res: X.totsugo([d]), tables: [] };
+  assert.ok(X.buildReport(o).indexOf(X.egovNote(d)) > 0); assert.ok(X.buildReport(Object.assign(o, { off: { 条文の本文: true } })).indexOf(X.egovNote(d)) > 0);
+});
+}
+
 console.log('\n' + n + '件中 ' + (n - ng) + '件成功' + (ng ? '、' + ng + '件失敗' : '')); process.exit(ng ? 1 : 0);

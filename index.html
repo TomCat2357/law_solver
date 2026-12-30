@@ -1328,13 +1328,70 @@ function buildReport(o) {
   }
   o.tables.filter(function (t) { return t.name !== '指摘' && t.name !== TODO && on(t.name); }).forEach(put);
   if (o.smt && o.smt.length && on('Z3に渡した式')) out.push('', '## Z3に渡した式', '', o.smt.join('\n\n'));
-  if (on('条文の本文')) o.docs.forEach(function (d) { out.push('', '## 条文の本文：' + d.id + '（' + d.title + '）', '', d.text); });
+  if (on('条文の本文')) o.docs.forEach(function (d) { out.push('', '## 条文の本文：' + d.id + '（' + d.title + '）', ''); if (d.src) out.push(egovNote(d), ''); out.push(d.text); });
+  else o.docs.forEach(function (d) { if (d.src) out.push('', d.id + '：' + egovNote(d)); });          // 指摘に条文の引用が残るので、出典は省かない
   return out.join('\n') + '\n';
+}
+
+// ───────── e-Gov 法令検索からの取込み ─────────
+/** 入力（法令ページのURLか法令ID）→ { id: 法令ID, rev: URLが版を指すときの履歴 }。形が違えば null。問合せ先は、ここで確かめたIDからだけ組み立てる */
+function egovRef(s) {
+  const t = String(s || '').trim(), m = t.match(/^(\d{3}[0-9A-Z]{12})$/) || t.match(/^https:\/\/laws\.e-gov\.go\.jp\/law\/(\d{3}[0-9A-Z]{12})(?:\/(\d{8}_[0-9A-Z]{15}))?\/?(?:[?#]\S*)?$/);
+  return m ? { id: m[1], rev: m[2] || '' } : null;
+}
+/** 本文の木 { tag, attr, children } → 貼り付けたのと同じ形の文章（項・号・表の行がそれぞれ1行） */
+function egovText(n) {
+  if (typeof n === 'string') return n;
+  const t = n.tag, c = n.children || [], join = function (a, s) { return a.map(egovText).filter(Boolean).join(s); };
+  const pick = function (re, not) { return c.filter(function (x) { return re.test(x.tag) !== !!not; }); };
+  if (/^(?:Rt|LawNum|LawTitle|TOC)$/.test(t) || t === 'SupplProvision' && n.attr.AmendLawNum) return '';        // 改正附則は、当時の条番号を指している
+  if (t === 'Fig') return '［図］';                                                       // 丸括弧だと、次の条の見出しと読まれる
+  if (t === 'Preamble') return c.map(function (p) { return join(p.children || [], '\n'); }).join('\n');                     // 前文の段落には番号を補わない
+  if (/^Table(?:Header)?Row$/.test(t)) return c.map(function (x) { return egovText(x).replace(/\n/g, ' '); }).join('\t');
+  if (/.Sentence$/.test(t)) return join(c, pick(/^Column$/).length ? '　' : '');
+  if (/^(?:Sentence|Column|Ruby|Sub|Sup|ArithFormula|QuoteStruct|Line|RelatedArticleNum)$|(?:Title|Caption|Label|Num)$/.test(t)) return join(c, '');
+  if (/^(?:Article|Paragraph|Item|Subitem\d+)$/.test(t)) {
+    // 古い法令は項の番号が空。番号がないと項と読めないので、補う
+    const no = join(pick(/(?:Title|Num)$/), '') || (t === 'Paragraph' && n.attr.Num > 1 ? String(n.attr.Num).replace(/\d/g, function (d) { return String.fromCharCode(d.charCodeAt(0) + 0xfee0); }) : '');
+    return [join(pick(/Caption$/), '\n'), [no, join(pick(/(?:Caption|Title|Num)$/, true), '\n')].filter(Boolean).join('　')].filter(Boolean).join('\n');
+  }
+  if (/Appdx/.test(t)) { const head = /Title$|^RelatedArticleNum$/; return [join(pick(head), ''), join(pick(head, true), '\n')].filter(Boolean).join('\n'); }      // 「（第2条関係）」が見出しと読まれないよう、題と同じ行にする
+  return join(c, '\n');
+}
+/** Law の木 → { text: 文章, n: 本則の [条, 項, 号]（表の中と号の下は数えない）, amends: 入れなかった改正附則の数 } */
+function egovRead(law) {
+  const n = [0, 0, 0], of = function (x, tag) { return (x.children || []).filter(function (c) { return c.tag === tag; }); }, body = of(law, 'LawBody')[0];
+  (function walk(x) {
+    (x.children || []).forEach(function (c) {
+      if (/^(?:Part|Chapter|Section|Subsection|Division)$/.test(c.tag)) return walk(c);
+      if (c.tag !== 'Article') return;
+      // 「第20条から第73条まで　削除」は Num="20:73"。1条ずつ数える
+      const r = String(c.attr.Num).split(':').map(function (v) { return v.split('_'); }), a = r[0], b = r[1], P = of(c, 'Paragraph');
+      const k = !b ? 1 : a.length === b.length && a.slice(0, -1).join() === b.slice(0, -1).join() ? b[b.length - 1] - a[a.length - 1] + 1 : 2;
+      n[0] += k; n[1] += k * P.length; n[2] += k * P.reduce(function (s, p) { return s + of(p, 'Item').length; }, 0);
+    });
+  })(of(body, 'MainProvision')[0] || {});
+  return { text: egovText(law), n: n, amends: of(body, 'SupplProvision').filter(function (x) { return x.attr.AmendLawNum; }).length };
+}
+/** 文章を読み直した条・項・号の数が e-Gov の数と違うとき、その内訳 */
+function egovDiff(n, doc) {
+  const got = counts(parseDoc(doc));
+  return ['条', '項', '号'].map(function (k, i) { const d = got[i] - n[i]; return d ? k + 'が' + Math.abs(d) + 'つ' + (d > 0 ? '多い' : '少ない') + '（e-Gov ' + n[i] + '、読み取り ' + got[i] + '）' : ''; }).filter(Boolean);
+}
+/** 略称：法律は「法」、政令は「令」、府省令・規則は「規則」。使っているものは「法2」のように番号を付ける */
+function egovName(type, used, old) {
+  const base = (old ? '旧' : '') + ({ Act: '法', CabinetOrder: '令', ImperialOrder: '令', MinisterialOrdinance: '規則', Rule: '規則', Constitution: '憲法' }[type] || '法令');
+  let s = base, i = 1; while (used.indexOf(s) >= 0) s = base + ++i; return s;
+}
+/** 出典の表示（e-Gov の利用条件）。取込みの後に本文を直していたら、そう書く */
+function egovNote(d) {
+  const s = d.src; if (!s) return '';
+  return '出典：e-Gov法令検索（' + [s.num, '版の施行日 ' + s.date, s.url, '取得日 ' + s.got].join('、') + '）。ふりがな・目次・改正附則・画像を除いて文章にしています（番号のない項には番号を補っています）。' + (s.mk === mark(d.text) ? '' : '取込み後に変更あり。');
 }
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-30c';
+const VERSION = '2026-12-30d';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -1406,7 +1463,7 @@ function showDirty() { $('#dirty').textContent = dirty() ? '未保存の変更�
 const VIEWS = {
   条文: function () {
     const fills = [], list = S.docs.map(function (d, i) {
-      let was = d.id; const read = h('span', { cls: 'sub' }), look = function () { read.textContent = d.text ? readNote(parseDoc(d)) : ''; }; let tm = 0; look();
+      let was = d.id; const read = h('span', { cls: 'sub' }), src = h('div', { cls: 'sub', style: 'overflow-wrap:anywhere' }), look = function () { read.textContent = d.text ? readNote(parseDoc(d)) : ''; src.textContent = egovNote(d); }; let tm = 0; look();
       const rename = function () { if (d.id === was) return; if (was && d.id && !S.docs.some(function (x) { return x !== d && x.id === was; })) { S.docs.forEach(function (x) { if (x.prev === was) x.prev = d.id; }); S.rules.concat(S.nums).forEach(function (r) { if (r.文書 === was) r.文書 = d.id; }); } was = d.id; touched(); fills.forEach(function (f) { f(); }); };      // 描き直さない（直後に押したボタンが消えてしまうため）
       const set = function (k) { return function (e) { d[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; touched(); }; };
       const prev = h('select', { onchange: function (e) { set('prev')(e); const o = S.docs.filter(function (x) { return x.id === d.prev; })[0]; if (o && o.check !== false) { o.check = false; draw(); say('旧版の「' + o.id + '」は「参照だけ」にしました。旧版も点検するときは戻してください。'); } } });
@@ -1418,13 +1475,13 @@ const VIEWS = {
           h('label', { cls: 'f' }, '正式名称', h('input', { value: d.title, oninput: set('title') })),
           h('label', { cls: 'f' }, '旧版', prev),
           h('label', { cls: 'f' }, 'この文書を', h('select', { onchange: function (e) { d.check = e.target.value === '1'; touched(); } }, ['点検する', '参照だけ'].map(function (t, k) { const o = h('option', { value: k ? '0' : '1' }, t); if ((d.check !== false) === !k) o.selected = true; return o; })))),
-        h('label', { cls: 'f', style: 'margin-top:8px' }, '本文（' + (d.text ? d.text.length.toLocaleString() + '字' : '未入力') + '）', h('textarea', { cls: 'law', rows: d.text ? 5 : 3, value: d.text, placeholder: '第１条　この要綱は…（条・項・号の番号も文字で貼り付ける）', oninput: function (e) { set('text')(e); clearTimeout(tm); tm = setTimeout(look, 300); } })), read,
-        h('div', { cls: 'row' }, GAS ? [url, btn('読み込む', function () { return call('importDoc', url.value.trim()).then(function (r) { d.text = r.text; if (!d.title) d.title = r.title; touched(); draw(); if (r.note) say(r.note, true); }); })] : null,
+        h('label', { cls: 'f', style: 'margin-top:8px' }, '本文（' + (d.text ? d.text.length.toLocaleString() + '字' : '未入力') + '）', h('textarea', { cls: 'law', rows: d.text ? 5 : 3, value: d.text, placeholder: '第１条　この要綱は…（条・項・号の番号も文字で貼り付ける）', oninput: function (e) { set('text')(e); clearTimeout(tm); tm = setTimeout(look, 300); } })), read, src,
+        h('div', { cls: 'row' }, GAS ? [url, btn('読み込む', function () { return call('importDoc', url.value.trim()).then(function (r) { d.text = r.text; delete d.src; if (!d.title) d.title = r.title; touched(); draw(); if (r.note) say(r.note, true); }); })] : null,
           btn('この文書を外す', function () { if (d.text && !confirm('「' + (d.id || d.title || 'この文書') + '」を本文ごと外します。元に戻せません。')) return; S.docs.splice(i, 1); touched(); draw(); })));
     });
     return [h('h2', {}, '条文を入れる'), h('p', { cls: 'lead' }, '点検する文書と、そこから引用している条例・規則を入れます。引用先は「参照だけ」にします。改正のときは旧版も入れて「旧版」で選ぶと、条ずれによる引用の直し忘れも調べます。'), list,
       h('div', { cls: 'row' }, btn('文書を足す', function () { S.docs.push({ id: '', title: '', text: '', prev: '', check: true }); draw(); }), S.docs.length ? null : [btn('見本で試す（期間）', function () { S = Object.assign(fresh(), JSON.parse(JSON.stringify(SAMPLE))); touched(); draw(); }), btn('見本で試す（金額）', function () { S = Object.assign(fresh(), JSON.parse(JSON.stringify(SAMPLE2))); touched(); draw(); })],
-        S.docs.length ? btn('チェックする', function () { analyze(); go('指摘'); }, 'main') : null)];
+        S.docs.length ? btn('チェックする', function () { analyze(); go('指摘'); }, 'main') : null), egovForm()];
   },
   指摘: function () {
     if (!S.docs.length) return [h('h2', {}, '指摘'), empty('まだ条文がありません。', '条文')]; need();
@@ -1702,6 +1759,52 @@ function z3Bar(note) {
     say('Z3が使えるようになりました。'); }) });
   $('.z3').replaceChildren.apply($('.z3'), (Z3.on ? [h('span', {}, h('b', {}, 'Z3 ' + Z3.ver.split(' ')[0]), ' で判定します')] : Z3.want ? [h('span', {}, 'Z3は検査のときに読み込みます')] : [h('span', {}, 'Z3なし（内蔵の判定器で動作）'),
     note ? h('span', { style: 'color:var(--red)' }, note) : null, GAS ? btn(env.z3Parts ? 'Z3を入れ直す' : 'Z3を入れる', async function () { say('配布元から取得し、ドライブに保管しています。1分ほどかかることがあります…'); env.z3Parts = await call('installZ3'); say('Z3を確認しています…'); await Z3.load(); say('Z3が使えるようになりました。'); }) : null, btn('ファイルから', function () { file.click(); }), file]).filter(Boolean));
+}
+
+// ───────── e-Gov からの取込み ─────────
+const EG = { url: '', date: '', old: '' };      // 入力の欄。描き直しても消えないように持つ
+function egovForm() {
+  const inp = function (k, label, type, flex, ph) { return h('label', { cls: 'f', style: 'flex:' + flex }, label, h('input', { type: type, value: EG[k], placeholder: ph, oninput: function (e) { EG[k] = e.target.value; } })); };
+  return h('div', { cls: 'doc' }, h('b', {}, 'e-Gov法令検索から取り込む'),
+    h('div', { cls: 'row', style: 'align-items:flex-end' }, inp('url', 'e-Gov の URL か法令ID', 'text', '1 1 300px', 'https://laws.e-gov.go.jp/law/…'), inp('date', 'いつの版か（空なら今）', 'date', '0 1 190px'), inp('old', '比べる旧版の日付（任意）', 'date', '0 1 190px'), btn('e-Govから取り込む', egovImport)),
+    h('div', { cls: 'sub' }, 'e-Govに送るのは、法令IDと日付だけです。'));
+}
+function egovTree(e) {
+  return { tag: e.nodeName, attr: [].reduce.call(e.attributes, function (o, a) { o[a.name] = a.value; return o; }, {}),
+    children: [].filter.call(e.childNodes, function (c) { return c.nodeType === 1 || c.nodeType === 3 && !/^[ \t\r\n]*$/.test(c.nodeValue); }).map(function (c) { return c.nodeType === 1 ? egovTree(c) : c.nodeValue; }) };      // \s だと全角空白まで消える
+}
+/** 1つの版を取得する。JSONの本文は試行版なので、XMLを読む */
+async function egovGet(ref, asof) {
+  let r, x; const when = asof ? '（' + asof + '時点）' : '';
+  try { r = await fetch('https://laws.e-gov.go.jp/api/2/law_data/' + ref + '?response_format=xml' + (asof ? '&asof=' + encodeURIComponent(asof) : '')); x = new DOMParser().parseFromString(await r.text(), 'application/xml'); }
+  catch (e) { throw new Error('e-Govにつながりません。インターネットの接続を確かめて、もう一度押してください。'); }
+  const law = x.querySelector('law_full_text > Law'), v = function (q) { const e = x.querySelector(q); return e ? e.textContent : ''; };
+  if (!r.ok || !law) throw new Error('e-Govから取り込めません' + when + '：' + (v('ErrorInfo > message') || '返事を読み取れません（' + r.status + '）'));
+  const rev = v('revision_info > law_revision_id');
+  return { rev: rev, title: v('revision_info > law_title'), type: v('law_info > law_type'), num: v('law_info > law_num'), date: v('revision_info > amendment_enforcement_date') || rev.split('_')[1].replace(/^(\d{4})(\d\d)/, '$1-$2-'), tree: egovTree(law) };
+}
+async function egovImport() {
+  const ref = egovRef(EG.url), date = EG.date, old = EG.old, who = S;
+  if (!ref) throw new Error('e-Govの法令ページのURL（https://laws.e-gov.go.jp/law/…）か、法令ID（例：345AC0000000137）を入れてください。');
+  say('e-Govから取り込んでいます…');
+  const got = [await egovGet(ref.rev && !date ? ref.id + '_' + ref.rev : ref.id, date)];
+  if (old) got.push(await egovGet(ref.id, old));                                           // 2つとも取れてから足す
+  if (S !== who) throw new Error('別の作業に切り替わったので、取込みをやめました。');
+  const same = got[1] && got[1].rev === got[0].rev; if (same) got.pop();
+  const used = S.docs.map(function (d) { return d.id; }), msg = [], amends = []; let bad = false;
+  const made = got.map(function (g, i) {
+    const o = egovRead(g.tree), id = egovName(g.type, used, i > 0); used.push(id); if (o.amends) amends.push(id + ' ' + o.amends + '件');
+    const d = { id: id, title: g.title, text: o.text, prev: '', check: !i, src: { num: g.num, date: g.date, url: 'https://laws.e-gov.go.jp/law/' + g.rev.replace('_', '/'), got: stamp().slice(0, 10), mk: mark(o.text) } };
+    const diff = egovDiff(o.n, d), none = !o.n[0]; if (diff.length || none) bad = true;
+    msg.push('「' + id + '」：' + (none ? '本則に条がないため、点検できません。' : diff.length ? diff.join('、') + '。読み取れていない条があり、指摘が当てにならないことがあります。' : '条・項・号の数は e-Gov のデータと一致。'));
+    return d;
+  });
+  if (made[1]) made[0].prev = made[1].id;
+  S.docs = S.docs.concat(made); touched(); draw();
+  if (amends.length) msg.push('一部改正法の附則（' + amends.join('、') + '）は入れていません。');
+  if (ref.rev && date) msg.push('URLが指す版ではなく、指定した日付の版を取り込みました。');
+  if (same) msg.push('2つの日付は同じ版だったので、旧版は足していません。');
+  say(made.map(function (d) { return '「' + d.id + '」（' + d.title + '）'; }).join('と') + 'を取り込みました。' + msg.join(''), bad);
 }
 
 // ───────── 保存と起動 ─────────
