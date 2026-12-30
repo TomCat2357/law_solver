@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({});
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, verifyRule, verifyNum, consts, probe, nearNames, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, nearNames, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -215,6 +215,32 @@ test('条文が変わると、質問の番号も変わる（古い回答を別�
   const ids = function (t) { const r = run(doc(t)); return Array.from(X.buildQuestions(r.docs, r), function (q) { return q.id; }); };
   const a = ids('第１条　あ。\n第２条　第１条による。'), b = ids('第１条　うう。\n第２条　第１条による。');
   assert.strictEqual(a.length, 1); assert.strictEqual(b.length, 1); assert.notStrictEqual(a[0], b[0]);
+});
+const LAW = '（目的）\n第１条　この要綱は、補助金の交付について定める。\n（期間）\n第２条　市長は、申請の日から14日以内に、第１条の補助金を交付する。\n２　前項の額は、５万円を上限とする。\n(1)　設置に要する費用\n第３条　第１条の補助金は、第２条第２項第１号の費用に充てる。';
+const ask = function (t) { const r = run(doc(t || LAW)), Q = Array.from(X.buildQuestions(r.docs, r)); return { r: r, Q: Q, T: Array.from(X.buildPrompts(r.docs, Q, [])).concat(Array.from(X.buildNumPrompts(r.docs, []))).filter(function (p) { return p.kind !== '確認票'; }) }; };
+test('全部の質問を1つの文にまとめ、同じ条文は1回だけ載せる', function () {
+  const o = ask(), b = X.buildBatch(o.r.docs, o.T, o.Q, 0), only1 = X.buildBatch(o.r.docs, [], o.Q, 0).text;
+  assert.strictEqual(b.qs, o.Q.length); assert.ok(o.Q.length >= 3); assert.strictEqual(b.tables, 2); assert.ok(/作業1〜作業3/.test(b.text));
+  o.Q.forEach(function (q) { assert.strictEqual(only1.split(q.id + ' | A ' + q.at).length, 2, q.id); });
+  assert.strictEqual(only1.split('この要綱は、補助金の交付について定める。').length, 2); assert.ok(only1.indexOf('[A 第2条第2項] 前項の額は') > 0 && only1.indexOf('\n(1) 設置に要する費用') > 0);
+});
+test('1回に渡す量を決めると、入る分だけを渡す。残りは次に渡せる', function () {
+  const o = ask(); let left = o.Q, n = 0; while (left.length) { const b = X.buildBatch(o.r.docs, [], left, 10); assert.strictEqual(b.qs, 1); left = left.slice(b.qs); n++; } assert.strictEqual(n, o.Q.length);
+  assert.ok(X.buildBatch(o.r.docs, [], o.Q, 1e6).qs === o.Q.length);
+});
+test('途中で切れた回答や、続けて貼った回答も、届いた分を読む', function () {
+  const a = function (i) { return '{"id":"Q00' + i + '-abc","answer":"正しい","quote":"第1条の「補助」[注] {"}'; }, ids = function (s) { return Array.from(X.readAnswers(s).ans, function (x) { return x.id.slice(0, 4); }).join(); };
+  assert.strictEqual(ids('```json\n[' + a(1) + ',\n' + a(2) + ']\n```\nでは続きです [参考]\n[' + a(3) + ']'), 'Q001,Q002,Q003');
+  assert.strictEqual(ids('[' + a(1) + ',' + a(2) + ',{"id":"Q003-abc","answer":"正'), 'Q001,Q002'); assert.strictEqual(ids('[' + a(1) + ',{"id":"Q009-abc","answer":"正"しい"},' + a(2) + ']'), 'Q001,Q002');
+  assert.strictEqual(ids('{"回答":[' + a(1) + ']}'), 'Q001'); assert.strictEqual(ids('回答はありません'), '');
+});
+test('表は、最後まで届いたものだけを使う', function () {
+  const row = '{"ID":"R1","開始":"公告日","条件":"","原文":"あ"}', ok = X.readAnswers('{"条件":[' + row + '],"前提":[]}\n{"数値":[],"前提":[]}'), ng = X.readAnswers('{"条件":[' + row + ',{"ID":"R2","開');
+  assert.strictEqual(ok.tables.length, 2); assert.strictEqual(ok.torn, false); assert.strictEqual(ng.tables.length, 0); assert.strictEqual(ng.torn, true);
+});
+test('根拠は、引用先の条のどこから抜き出しても照合できる。ほかの条の文は通さない', function () {
+  const o = ask(LAW.replace('定める。', '定める。' + 'あ'.repeat(1300) + '末尾の文。')), q = o.Q.filter(function (x) { return x.at === '第2条' && /第1条/.test(x.ask); })[0], v = function (t) { return X.verifyAnswer(q, { answer: '正しい', quote: t }); };
+  assert.strictEqual(v('末尾の文。'), 'OK'); assert.strictEqual(v('５万円を上限とする'), 'OK'); assert.ok(/原文にない/.test(v('費用に充てる'))); assert.ok(/根拠がない/.test(v('')));
 });
 
 console.log('一括出力');
