@@ -84,7 +84,8 @@ function parseDoc(d) {
   if (toc > 0 && lines.slice(toc + 1).every(isHead)) lines.length = toc;
   const warns = [];
   const units = [];                       // 引用を拾う単位（条・項ごとの文章）
-  const cat = function (o, t) { o.text += t; }, seen = {}; let tbl = false;
+  /* 表の欄は1行ずつになることがあり、番号の欄「2」と次の欄「100平方メートル」を、つなげて 2100 と読まない */
+  const cat = function (o, t) { o.text += (/\d$/.test(o.text) && /^\d/.test(t) ? ' ' : '') + t; }, seen = {}; let tbl = false;
   const unitAt = function () { return zone + aName(art.key) + (para.n > 1 ? '第' + para.n + '項' : ''); };
   const openArt = function (key, cap, text) {
     if (/^附則/.test(zone) && !arts.length) zone = '';
@@ -286,6 +287,8 @@ const CONNECT = /^(?:、|及び|又は|若しくは|並びに|から|まで|・|
 /** 引用先の文書を、前の引用から引き継ぐ */
 function from(r, x) { r.docId = x.docId; r.name = x.name; r.law = x.law; if (x.unknown) { r.unknown = x.unknown; r.undef = x.undef; } }
 function lost(r, term) { r.undef = term; r.unknown = '「' + term + '」の定義が見当たりません'; }
+/** 文書の引用。点検のあいだは何度も使うので覚えておく */
+function refsOf(d) { return d.refs || (d.refs = references(d, d.alias)); }
 /** その条・項・号が、登録した文書にあるか。確かめられない文書は「ある」とする */
 function exists(peers, c) {
   const D = peers && peers[c.docId]; if (!D || !D.arts.length) return true;
@@ -375,15 +378,27 @@ function noOkuri(t) { return t.replace(/([一-龠])[りけしちきいみえせ�
 function claimedWords(r) {
   const tail = r.text.slice(r.end).match(/^(?:の規定(?:による|により|に基づく|に基づき)|[にで]規定する|に基づく|に掲げる|の)([^、。（）()「」]{2,40})/);
   if (!tail) return [];
-  const phrase = tail[1].split(/から|まで|ときは|場合|第\d|を|に(?!係る)|は|が|で/)[0].split(/の|及び|並びに|又は|若しくは|その他/)[0].replace(/^([^一-龠]*|.*?[^一-龠])[一-龠]{2,}(?:する|した|し|され).*$/, '$1');
+  const phrase = tail[1].split(/ |から|まで|ときは|場合|第\d|を|に(?!係る)|は|が|で/)[0].split(/の|及び|並びに|又は|若しくは|その他/)[0].replace(/^([^一-龠]*|.*?[^一-龠])[一-龠]{2,}(?:する|した|し|され).*$/, '$1');
   const stop = /^([同前次本各当](?:条|項|号|表)|知事|市長|町長|村長|規定|結果|内容|手続|方法|期間|期間内|範囲|改正前|改正後|当該.*|.*又|事項|場合|場所|もの|こと|その他|以外|当該|翌日|前日|最終|最後|要件|条件|書類|措置|各号|例|日|者|額|いずれ|適用|必要)$/;
+  // 引用先の中身ではないので、引用先に求めない：行為の種類を表す語、章などを指す語、行政庁や文書の名前
+  const aside = /^(?:権限|職権|事務|部分|処分|準用|[同前次本][章節款編目法令]|同一|同等|表中|都道府県|市町村)$|(?:以外|改正規定|知事|市町村長|大臣|長官|法令|法律)$/;
   const out = [], re = /[一-龠々]{2,}/g; let m;
   while ((m = re.exec(phrase))) {
     const next = phrase.charAt(m.index + m[0].length);
     if (/[しすさべ]/.test(next) || (next === '' && /^[しすさべ]/.test(tail[1].slice(phrase.length)))) continue;   // 「算出した」など動作を表す語
-    const w = m[0].replace(/[及並又若]$/, ''); if (w.length > 1 && !stop.test(w) && !/[ァ-ヶー]/.test(phrase.charAt(m.index - 1))) out.push(w);
+    const w = m[0].replace(/[及並又若]$/, ''); if (w.length > 1 && !stop.test(w) && !aside.test(w) && !/[ァ-ヶー]/.test(phrase.charAt(m.index - 1))) out.push(w);
   }
   return out;
+}
+/** 語 w が文章 body にあるか。長い語は、頭と末尾の2字ずつでもよい。「命令」「認定」は動詞の形でもよく、「等」「業」などは外しても確かめる */
+function said(body, w) {
+  const has = function (v) { return body.indexOf(v) >= 0 || body.indexOf(v.slice(0, 2)) >= 0 && (w.length <= 4 || body.indexOf(v.slice(-2)) >= 0); }, verb = { 命令: /命[ずじぜ]/, 認定: /認め/ }[w];          // 外した後も、長さは元の語で数える
+  return has(w) || has(w.replace(/(?<=[一-龠々]{2})(?:等|業|者|証|書)$/, '')) || !!verb && verb.test(body);
+}
+/** 引用された項の文章。「前項の請求」のように前の項を受けていれば、その項も読む */
+function paraWith(a, n) {
+  const t = paraText(a.paras[n - 1]), back = (t.match(/(?<!条(?:の\d+)*)第\d+項|前項/g) || []).map(function (x) { return x === '前項' ? n - 1 : +x.slice(1, -1); });
+  return uniq(back).filter(function (k) { return k > 0 && k < n; }).map(function (k) { return paraText(a.paras[k - 1]); }).join('') + t;
 }
 /** 本則の条番号の飛び [前の条の番号, 次の条の番号]。前の 0 は、最初の条より前 */
 function gaps(d) { let p = 0; return d.gapsCache || (d.gapsCache = d.arts.reduce(function (L, a) { const n = parseInt(a.key, 10); if (n > p + 1) L.push([p, n]); p = n; return L; }, [])); }
@@ -447,7 +462,7 @@ function totsugo(input) {
     });
     // 規則B〜E: 引用
     const told = {}, defined = Object.keys(d.alias).concat((d.scoped || []).map(function (s) { return s.term; })).some(function (k) { return ISSHORT.test(k); });
-    references(d, d.alias).forEach(function (r, ri, R) {
+    refsOf(d).forEach(function (r, ri, R) {
       stats.refs++;
       const row = { doc: d.id, at: r.at, raw: r.raw, label: r.label || r.raw, tail: r.text.slice(r.end, r.end + 30), to: '（対象外：未登録の法令など）', state: '未登録', head: '', toFull: '' };
       every.push(row); if (!r.local && /^第\d+条/.test(r.raw)) list.push(row);
@@ -484,14 +499,23 @@ function totsugo(input) {
       if (r.range) return;          // 「第2条から第4条まで」の途中の条は並べていない
       let side = r.group;          // 「第20条第2項において準用する第6条の6の規定による準備書説明会」の語は、準用する側の第20条にあってもよい
       if (/準用する[^、。（）「」]{0,30}$/.test(r.text.slice(Math.max(0, r.start - 40), r.start))) { const q = R[ri - 1]; if (!q || q.text !== r.text || q.at !== r.at || !/^[^、。（）「」]{0,20}準用する[^、。（）「」]{0,30}$/.test(r.text.slice(q.end, r.start))) return; side = side.concat(q.group.map(function (g) { return { docId: g.docId, key: g.key }; })); }
-      const bodies = side.map(function (g) { const D = byId[g.docId], b = D && D.arts[D.index[g.key]]; return !b ? '' : (g.para && b.paras[g.para - 1] ? b.caption + paraText(b.paras[g.para - 1]) : b.full); });
+      const bodies = side.map(function (g) { const D = byId[g.docId], b = D && D.arts[D.index[g.key]]; return !b ? '' : (g.para && b.paras[g.para - 1] ? b.caption + paraWith(b, g.para) : b.full); });
       if (side.some(function (g) { return g.docId === '外部'; })) return; const body = bodies.join('\n') + '\n' + noOkuri(bodies.join('\n'));
-      const miss = claimedWords(r).filter(function (w) { return body.indexOf(w) < 0 && (body.indexOf(w.slice(0, 2)) < 0 || w.length > 4 && body.indexOf(w.slice(-2)) < 0); });
+      const words = claimedWords(r), miss = words.filter(function (w) { return !said(body, w); }), elsewhere = [];
+      if (r.item) {          // 号を引く引用の語は、柱書とその号で確かめる。ほかの号にある語は、号の番号の取り違えかもしれない
+        const ps = p ? [p] : a.paras, narrow = side.map(function (g) { const D = byId[g.docId], b = D && D.arts[D.index[g.key]]; return !b ? '' : b.caption + (g.para && b.paras[g.para - 1] ? [b.paras[g.para - 1]] : b.paras).map(function (q) { return !g.item ? paraText(q) : q.text + q.items.filter(function (i) { return i.n === g.item; }).map(function (i) { return i.text; }).join(''); }).join(''); }).join('\n');
+        const head = r.text.slice(r.end).replace(/^(?:の規定(?:による|により|に基づく|に基づき)|[にで]規定する|に基づく|に掲げる|の)/, '').split(/と|に係る|に関する|に対する|に伴う|、|。/)[0];          // その号の中身を指すのは、引用の直後の語だけ
+        words.forEach(function (w) {
+          if (head.indexOf(w) < 0 || miss.indexOf(w) >= 0 || said(narrow + '\n' + noOkuri(narrow), w)) return;
+          const at = [].concat.apply([], ps.map(function (q) { return q.items.filter(function (i) { return i.n !== r.item && noOkuri(i.text).indexOf(noOkuri(w)) >= 0; }).map(function (i) { return gName(i.n); }); }));
+          if (at.length) { miss.push(w); elsewhere.push('「' + w + '」は' + uniq(at).slice(0, 3).join('、') + 'にあります'); }
+        });
+      }
       if (miss.length) {
         const c = T.index[r.key];
         const near = T.arts.map(function (x, i) { return { x: x, i: i }; }).filter(function (o) { return o.i !== c && claimedWords(r).every(function (w) { return o.x.full.indexOf(w) >= 0 || o.x.full.indexOf(w.slice(0, 2)) >= 0; }); })
           .sort(function (q, w) { return Math.abs(q.i - c) - Math.abs(w.i - c); }).slice(0, 2).map(function (o) { return aName(o.x.key) + (o.x.caption ? '（' + o.x.caption + '）' : ''); });
-        add('要確認', r.at, '内容不一致', r.label, '「' + miss.join('」「') + '」が引用先（' + aName(a.key) + (r.para && a.paras.length > 1 ? '第' + r.para + '項' : '') + (a.caption ? '　' + a.caption : '') + '）に出てきません' + note, near.join('、'));
+        add('要確認', r.at, '内容不一致', r.label, '「' + miss.join('」「') + '」が引用先（' + aName(a.key) + (r.para && a.paras.length > 1 ? '第' + r.para + '項' : '') + (elsewhere.length ? gName(r.item) : '') + (a.caption ? '　' + a.caption : '') + '）に出てきません' + (elsewhere.length ? '。' + elsewhere.join('、') : '') + note, elsewhere.length ? '' : near.join('、'));
       }
     });
     checkMoved(d, byId, add, moves); checkZones(d, byId, add); checkNumbers(d, byId, add, docs);
@@ -510,13 +534,15 @@ function totsugo(input) {
     });
     // 規則G: 文書名
     d.units.forEach(function (u, i) {
-      const t = all[i], re = /[一-龠々]{2,4}[市区町村県]/g; let m;
+      const t = all[i].replace(/画像(?=[一-龠々]{2,4}[市区町村県])/g, '　　'), re = /[一-龠々]{2,4}[市区町村県]/g; let m;          // 「画像」は、紋章などの代わりの文字
       while ((m = re.exec(t))) {
         const rest = t.slice(m.index);
-        if (docs.some(function (x) { return x.title && rest.indexOf(x.title) === 0; })) continue;
+        if (docs.some(function (x) { const k = x.title ? t.indexOf(x.title, Math.max(0, m.index - x.title.length + 1)) : -1; return k >= 0 && k <= m.index; })) continue;          // かなを含む市の名前は、途中から拾うことがある
         const c = rest.match(/^[^、。「」（）\s]{6,60}?(?:要綱|要領|規則|条例|指針)(?![ぁ-んァ-ヶ一-龠]*(?:要綱|規則))/); if (!c) continue;
-        const kind = c[0].match(/(?:要綱|要領|規則|条例|指針)$/)[0], best = docs.filter(function (x) { return x.title.slice(-kind.length) === kind; }).map(function (x) { return { x: x, s: similar(c[0], x.title) + (x === d ? 0.001 : 0) }; }).sort(function (a, b) { return b.s - a.s; })[0];
-        if (best && best.s >= 0.8) add('要確認', u.at, '文書名', c[0], '登録された名称と一致しません', best.x.title);
+        if (/^附則/.test(u.at) && /廃止|改正前/.test(t) || /^（[^（）]*以下「旧/.test(rest.slice(c[0].length))) continue;          // 廃止・改正する前の条例の名前
+        const from = docs.map(function (x) { const k = x.title.indexOf(c[0][0]); return k > 0 && t.slice(m.index - k, m.index) === x.title.slice(0, k) ? x.title.slice(0, k) : ''; }).filter(Boolean)[0], name = (from || '') + c[0];
+        const kind = c[0].match(/(?:要綱|要領|規則|条例|指針)$/)[0], best = docs.filter(function (x) { return x.title.slice(-kind.length) === kind; }).map(function (x) { return { x: x, s: similar(name, x.title) + (x === d ? 0.001 : 0) }; }).sort(function (a, b) { return b.s - a.s; })[0];
+        if (best && best.s >= 0.8) add('要確認', u.at, '文書名', name, '登録された名称と一致しません', best.x.title);
       }
     });
     // 規則H: 旧版との定義の差
@@ -569,7 +595,7 @@ function alignDocs(O, N) {
 }
 function checkMoved(d, byId, add, moves) {
   if (d.isOld) return;
-  const O = byId[d.prev], rs = references(d, d.alias).filter(function (r) { return r.docId !== '外部' && r.key; });
+  const O = byId[d.prev], rs = refsOf(d).filter(function (r) { return r.docId !== '外部' && r.key; });
   const name = function (doc, key) { const a = doc.arts[doc.index[key]]; return aName(key) + (a && a.caption ? '（' + a.caption + '）' : ''); };
   const lab = function (r, k, p, i) { return (r.name || '') + aName(k) + (p ? '第' + p + '項' : '') + (i ? gName(i) : ''); };
   /** old = 旧版での引用先 {key, para, item} が、新版 T のどこに移ったか */
@@ -591,7 +617,7 @@ function checkMoved(d, byId, add, moves) {
     if (P && old.item && r.item) { const z = P.items[old.item]; if (z === null) { if (r.item === old.item) add('要確認', r.at, '改正による号ずれ', r.label, '引用していた旧' + was + 'に当たる号が、新版にありません' + tail); } else if (z && z !== r.item) add(r.item === old.item ? lv : '要確認', r.at, '改正による号ずれ', r.label, '引用していた旧' + gName(old.item) + 'は、新版では' + gName(z) + 'です' + tail, lab(r, M.key, P.n, z)); }
   };
   if (O) {
-    const M = alignDocs(O, d), back = {}, os = references(O, O.alias).filter(function (r) { return r.docId !== '外部' && r.key; });
+    const M = alignDocs(O, d), back = {}, os = refsOf(O).filter(function (r) { return r.docId !== '外部' && r.key; });
     O.arts.forEach(function (a) { const m = M[a.key]; moves.push({ doc: d.id, from: name(O, a.key), to: m ? name(d, m.key) : '（対応なし）', kind: !m ? '削除・全面変更' : m.key !== a.key ? '移動' : '同じ番号' }); if (m) a.paras.forEach(function (p) { const q = m.paras[p.n]; if (q) back[m.key + '/' + q.n] = a.key + '/' + p.n; }); });
     d.arts.forEach(function (a) { if (!Object.keys(M).some(function (k) { return M[k] && M[k].key === a.key; })) moves.push({ doc: d.id, from: '（なし）', to: name(d, a.key), kind: '新設' }); });
     const movedTo = function (o) {          // 旧版の引用先が、新版で移った先
@@ -619,18 +645,23 @@ function checkMoved(d, byId, add, moves) {
   } else rs.forEach(function (r) { const T = byId[r.docId]; if (T && T !== d && byId[T.prev]) judge(r, r, byId[T.prev], T, false); });
 }
 // ───────── 規則J: 別表・様式の番号 ─────────
+/** 「様式第4号から様式第7号まで」の間の番号も、引用している */
+function spread(t) { return t.replace(/(別表|様式) *第?(\d+)号? *から *(?:別記 *)?(?:\1)? *第?(\d+)号?まで/g, function (x, k, a, b) { const o = []; if (b - a < 1 || b - a > 100) return x; for (let n = +a; n <= +b; n++) o.push(k + n); return o.join('、'); }); }
 function checkZones(d, byId, add) {
+  const cited = refsOf(d).filter(function (r) { return r.docId === d.id && r.key; }), zoned = function (a) { return spread(a.full).replace(/(別表|様式) *第?(\d+)号?/g, '$1$2').replace(/第(\d+)号((?:の\d+)*)様式/g, '様式$1$2'); };
   const names = Object.keys(d.alias).sort(function (a, b) { return b.length - a.length; }), seen = {}, nums = { 別表: {}, 様式: {} };
   d.units.forEach(function (u) {
-    const t = paraText(u.para), re = /(別表|様式) *第?(\d+)号?((?:の\d+(?!の?項|\d))*)|第(\d+)号((?:の\d+)*)(様式)((?:の\d+)*)|別表(?![第\d])/g; let m;
+    const t = spread(paraText(u.para)), re = /(別表|様式) *第?(\d+)号?((?:の\d+(?!の?項|\d|の?\(\d+\)))*)|第(\d+)号((?:の\d+)*)(様式)((?:の\d+)*)|別表(?![第\d])/g; let m;
     while ((m = re.exec(t))) {
-      const kind = m[1] || m[6] || '別表', no = m[2] || m[4], z = kind + (no || '') + (m[3] || '') + (m[5] || '') + (m[7] || ''), pre = t.slice(0, m.index), w = whose(pre, names, d.alias), nm = w && w.name; if (w && w.id === '外部' || /(?:附則|同|この|前|次)$/.test(pre) || /^別表/.test(u.at) && z === '別表' || pre.split('「').length > pre.split('」').length) continue; const T = nm ? byId[w.id] : d;
-      if (!T) continue; if (T === d) { if (u.at !== z) seen[z] = 1; if (no) nums[kind][no] = u.at; }
+      let kind = m[1] || m[6] || '別表', no = m[2] || m[4], z = kind + (no || '') + (m[3] || '') + (m[5] || '') + (m[7] || ''); const pre = t.slice(0, m.index), w = whose(pre, names, d.alias), nm = w && w.name; if (w && w.id === '外部' || /(?:附則|同|この|前|次)$/.test(pre) || /^別表/.test(u.at) && z === '別表' || pre.split('「').length > pre.split('」').length) continue; const T = nm ? byId[w.id] : d;
+      if (!T) continue;
+      if (kind === '別表' && no && !m[3] && /^の項/.test(t.slice(re.lastIndex)) && T.zones.indexOf('別表') >= 0 && !T.zones.some(function (x) { return /^別表\d/.test(x); })) { z = '別表'; no = ''; }          // 番号のない別表の「第2の項」は、行の番号
+      if (T === d) { if (u.at !== z) seen[z] = 1; if (no) nums[kind][no] = u.at; }
       const has = T.zones.filter(function (x) { return x.indexOf(kind) === 0; });
       if (has.length && has.indexOf(z) < 0) add('要確認', u.at, '別表・様式', (nm || '') + z, '入力した本文に' + z + 'がありません（番号の誤りか、貼り漏れ）', 'あるのは ' + has.join('、'));
     }
     const rel = u.art === null && t.match(/^[（(]((?:第\d+条(?:の\d+)*[、及び]*)+)関係[）)]/);     // 「別表第1（第3条関係）」の行き先が、その別表を引用しているか
-    if (rel) rel[1].match(/\d+条(?:の\d+)*/g).forEach(function (k) { const a = d.arts[d.index[k.replace('条', '')]]; if (!a) add('誤り', u.at, '別表・様式', '第' + k + '関係', '第' + k + 'がありません'); else if (a.full.replace(/(別表|様式) *第?(\d+)号?/g, '$1$2').replace(/第(\d+)号((?:の\d+)*)様式/g, '様式$1$2').indexOf(u.at) < 0) add('要確認', u.at, '別表・様式', '第' + k + '関係', '第' + k + 'は' + u.at + 'を引用していません'); });
+    if (rel) rel[1].match(/\d+条(?:の\d+)*/g).forEach(function (k) { const a = d.arts[d.index[k.replace('条', '')]]; if (!a) add('誤り', u.at, '別表・様式', '第' + k + '関係', '第' + k + 'がありません'); else if (zoned(a).indexOf(u.at) < 0 && !(/準用|様式|例に/.test(a.full) && cited.some(function (r) { return r.u.art === a && d.arts[d.index[r.key]] && zoned(d.arts[d.index[r.key]]).indexOf(u.at) >= 0; }))) add('要確認', u.at, '別表・様式', '第' + k + '関係', '第' + k + 'は' + u.at + 'を引用していません'); });
   });
   d.zones.forEach(function (z, i) { if (/（附則）$/.test(z)) return; if (d.zones.indexOf(z) !== i) add('要確認', z, '別表・様式', z, '同じ番号が2つあります'); else if (!seen[z] && !d.units.some(function (u) { return u.at === z && /^ *削除$/.test(u.para.text); })) add('字句', z, '別表・様式', z, '本文のどこからも引用されていません'); });
   Object.keys(nums).forEach(function (kind) {
@@ -655,7 +686,7 @@ const TYPOS = [
   { re: /(?:第\d+(?:条(?:の\d+)*|項)|[前次同][条項])第\d+号(?:の\d+)*第\d+号|第\d+項第\d+項|第\d+条(?:の\d+)*第\d+条/g, lv: '誤り', out: true, why: '条・項・号の番号の並びが正しくありません（余分な番号か、「及び」などの抜け）' },
   { re: /第\d+号(?:の\d+)*各号/g, lv: '誤り', out: true, why: '号の中に「各号」はありません（「前項各号」「次項各号」などの書き誤りとみられます）' },
   { re: /まで(?:の[条項号章節])?まで/g, lv: '誤り', why: '「まで」が重なっています' },
-  { re: /をを|(?:がが|にに|(?<!は)はは)(?![ぁ-ん])|。。|、、|、。|。、/g, lv: '誤り', why: '同じ字や句読点が重なっています' },      // 「又ははり」「敷地ががけに」は正しい
+  { re: /をを|(?:がが|にに|(?<!は)はは|(?<!もの*|おのお)のの)(?![ぁ-ん])|。。|、、|、。|。、/g, lv: '誤り', why: '同じ字や句読点が重なっています' },      // 「又ははり」「敷地ががけに」「おのおのの壁」は正しい
   { re: /ようする(?=とき|場合|者|もの|事業|日)/g, lv: '誤り', why: '「と」が抜けています', fix: 'ようとする' },
   { re: /(?:する|[一-龠][うくすぬむるぐぶ])当たり(?=、|、?[一-龠])/g, lv: '誤り', why: '「に」が抜けています', fix: function (w) { return w.replace('当たり', 'に当たり'); } },
   { re: /(?:ならない|ものとする|できる|する|ない|いう)、ただし、/g, lv: '字句', why: '「ただし」の前は、読点ではなく句点（。）です', fix: function (w) { return w.replace('、', '。'); } }
@@ -715,7 +746,7 @@ function checkYomikae(d, byId, add) {
     const at = []; a.paras.forEach(function (p) { const k = aName(a.key) + (a.paras.length > 1 ? '第' + p.n + '項' : ''); if (p.text.indexOf(w) >= 0) at.push(k); p.items.forEach(function (i) { if (i.text.indexOf(w) >= 0) at.push(k + gName(i.n)); }); });
     const v = at.length ? '' : nearPhrase(body, w); return at.length ? '「' + w + '」は、' + at.slice(0, 3).join('、') + 'にあります' : v ? '引用先にある近い語句は「' + v + '」です' : '';
   };
-  const rs = references(d, d.alias);
+  const rs = refsOf(d);
   d.units.forEach(function (u) {
     [{ t: u.para.text, s: '' }].concat(u.para.items.map(function (i) { return { t: i.text, s: gName(i.n) }; })).forEach(function (p) {
       // 「条例第32条第4項」とあるのは「第32条第2項」：同じ番号の条なのに、読み替えた後に文書の名前がない
@@ -1312,6 +1343,19 @@ function checkNumbers(d, byId, add, docs) {
       else if (a.lo === undefined || b.lo > a.lo) add('要確認', at, '区分の重なり', tgt, fmt(b.lo, a.u) + 'から' + fmt(a.hi, a.u) + 'までが、両方の区分に入ります');
     }
   });
+  // 1つの行・号の中で、下限が上限以上（500平方メートル以上100平方メートル未満）
+  const src = d.lines.join('\n'), NUM = '(?<![・〇一二三四五六七八九十百千万億\\d.,])((?:\\d[\\d,]*(?:\\.\\d+)?(?:億|千万|百万|十万|万|千|百)?)+|[〇一二三四五六七八九十百千万億]+(?:・[〇一二三四五六七八九]+)?)(' + UNIT + '|年|センチメートル|ミリメートル|グラム|キロワット時|キロパスカル)(?![時間度])(?:（[^（）]*）)?', range = new RegExp(NUM + '(以上|を超える?|超)、?' + NUM + '(以下|未満|を超えない)', 'g');
+  // 「一・五」は 1.5。数の途中からは読み始めない
+  const SCALE = { ミリメートル: [0.001, 'メートル'], センチメートル: [0.01, 'メートル'], キロメートル: [1000, 'メートル'], km: [1000, 'メートル'], ヘクタール: [1e4, '平方メートル'], ha: [1e4, '平方メートル'], '㎡': [1, '平方メートル'], m2: [1, '平方メートル'], グラム: [0.001, 'キログラム'], kg: [1, 'キログラム'], トン: [1000, 'キログラム'] };
+  d.units.forEach(function (u) {
+    (u.para.lines ? u.para.lines.map(function (l) { return { t: l, s: '' }; }) : [{ t: u.para.text, s: '' }].concat(u.para.items.map(function (i) { return { t: i.text, s: gName(i.n) }; }))).forEach(function (p) {
+      let m; range.lastIndex = 0;
+      while ((m = range.exec(p.t))) {
+        const a = SCALE[m[2]] || [1, m[2]], b = SCALE[m[5]] || [1, m[5]], val = function (s) { const k = s.split('・'); return /\d/.test(s) ? digitNum(s) : (k[0] === '〇' ? 0 : kanjiNum(k[0])) + (k[1] ? +('0.' + k[1].replace(/./g, function (c) { return '〇一二三四五六七八九'.indexOf(c); })) : 0); }, lo = val(m[1]) * a[0], hi = val(m[4]) * b[0], point = m[3] === '以上' && m[6] === '以下';
+        if (a[1] === b[1] && (lo > hi + 1e-9 || !point && Math.abs(lo - hi) <= 1e-9) && src.indexOf(m[0]) >= 0) add('誤り', u.at + p.s, '範囲の逆転', '「' + m[0] + '」', '下限が上限以上で、当てはまる場合がありません', '数値と「以上」「未満」を確かめる');
+      }
+    });
+  });
   const val = function (x) { return x.v + '|' + x.u; }, own = [];
   d.units.forEach(function (u) { numbers(paraText(u.para)).forEach(function (x) { own.push({ u: u, x: x }); }); });
   // 改正で変わった数値と、変え忘れ
@@ -1326,13 +1370,20 @@ function checkNumbers(d, byId, add, docs) {
     left(own.filter(function (e) { return P.some(function (p) { return p[1] === e.u && numbers(paraText(p[0].para)).some(function (y) { return val(y) === val(e.x); }); }); }), '');
     docs.forEach(function (o) { if (o === d || o === O || o.isOld || !o.check || !Object.keys(o.alias).some(function (k) { return o.alias[k] === d.id; })) return; const l = []; o.units.forEach(function (u) { numbers(paraText(u.para)).forEach(function (x) { l.push({ u: u, x: x }); }); }); left(l, o.id + ' '); });
   }
-  // 引用している文書との食い違い（同じ語・同じ単位・同じ向きで値が違う）
+  // 引用している文書との食い違い（同じ語・同じ単位・同じ向きで値が違う）。無関係な条どうしは比べないので、引用で結ばれた条の組だけ
+  const mine = refsOf(d), home = function (u) { return u.art || u; }, ties = function (rs, T) { return rs.filter(function (r) { return r.docId === T.id && r.key; }).map(function (r) { return [home(r.u), T.arts[T.index[r.key]]]; }); };
   Object.keys(d.alias).map(function (k) { return byId[d.alias[k]]; }).filter(function (T, i, a) { return T && T !== d && !T.isOld && a.indexOf(T) === i; }).forEach(function (T) {
     const L = []; T.units.forEach(function (u) { numbers(paraText(u.para)).forEach(function (x) { L.push({ u: u, x: x }); }); });
+    // 相手の側の引用は、比べる数値のある条だけを読む。法律を丸ごと読むと遅い
+    const to = ties(mine, T), got = new Map(), tied = function (a, b) {
+      if (to.some(function (p) { return p[0] === a && p[1] === b; })) return true;
+      if (!got.has(b)) got.set(b, ties(references(Object.assign({}, T, { units: T.units.filter(function (x) { return home(x) === b; }) }), T.alias), d));
+      return got.get(b).some(function (p) { return p[1] === a; });
+    };
     own.forEach(function (e) {
-      if (DAYU.test(e.x.u) || !e.x.noun || !e.x.c) return; const dir = function (c) { return c in LOW ? 1 : 2; }, same = L.filter(function (o) { return o.x.u === e.x.u && o.x.c && dir(o.x.c) === dir(e.x.c) && (o.x.noun === e.x.noun); });
-      if (same.length && !same.some(function (o) { return o.x.v === e.x.v; })) add('要確認', e.u.at, '数値の食い違い', e.x.noun + ' ' + e.x.raw + e.x.c, T.title + same[0].u.at + 'では「' + same[0].x.noun + ' ' + same[0].x.raw + same[0].x.c + '」です');
-      else if (same.length === 1 && same[0].x.v === e.x.v && same[0].x.c !== e.x.c && (LOW[e.x.c] !== LOW[same[0].x.c] || HIGH[e.x.c] !== HIGH[same[0].x.c])) add('要確認', e.u.at, '数値の食い違い', e.x.noun + ' ' + e.x.raw + e.x.c, T.title + same[0].u.at + 'では「' + same[0].x.raw + same[0].x.c + '」です。ちょうど' + e.x.raw + 'の扱いが違います');
+      if (DAYU.test(e.x.u) || !e.x.noun || !e.x.c) return; const dir = function (c) { return c in LOW ? 1 : 2; }, same = L.filter(function (o) { return o.x.u === e.x.u && o.x.c && dir(o.x.c) === dir(e.x.c) && o.x.noun === e.x.noun; }), near = same.filter(function (o) { return tied(home(e.u), home(o.u)); });
+      if (near.length && !same.some(function (o) { return o.x.v === e.x.v; })) add('要確認', e.u.at, '数値の食い違い', e.x.noun + ' ' + e.x.raw + e.x.c, T.title + near[0].u.at + 'では「' + near[0].x.noun + ' ' + near[0].x.raw + near[0].x.c + '」です');
+      else if (same.length === 1 && near.length && same[0].x.v === e.x.v && same[0].x.c !== e.x.c && (LOW[e.x.c] !== LOW[same[0].x.c] || HIGH[e.x.c] !== HIGH[same[0].x.c])) add('要確認', e.u.at, '数値の食い違い', e.x.noun + ' ' + e.x.raw + e.x.c, T.title + same[0].u.at + 'では「' + same[0].x.raw + same[0].x.c + '」です。ちょうど' + e.x.raw + 'の扱いが違います');
     });
   });
 }
@@ -1474,7 +1525,7 @@ function buildNumPrompts(docs, known) {
 
 
 const SAMPLE = {"v": 1, "id": "", "name": "見本（環境影響評価の図書公開）", "docs": [{"id": "新要綱", "title": "札幌市環境影響評価条例に係る図書等の縦覧期間満了後の公開等に関する要綱", "text": "（目的）\n第１条　この要綱は、札幌市環境影響評価条例（平成11年条例第47号。以下「条例」という。）に規定された配慮書、方法書、準備書、評価書及び事後調査報告書（その要約書を含む。以下「図書等」という。）について、条例に規定する縦覧期間が満了した後の公開等に関し必要な事項を定めることにより、市民が環境影響評価に関する情報に接することができる環境を確保するとともに、その情報が後続の事業における環境影響評価の適切かつ効率的な実施に活用されるようにし、もって環境影響評価制度の適正な運用に寄与することを目的とする。\n（用語）\n第２条　この要綱において使用する用語は、特段の定めがある場合を除き、条例及び札幌市環境影響評価条例施行規則（平成12年規則第21号）並びに札幌市環境影響評価審議会規則（平成12年規則第22号）において使用する用語の例による。\n（事業者による公開）\n第３条　事業者は、条例に規定する縦覧期間が満了した後においても、条例第38条第２項の規定による告示の日（事後調査を行う場合にあっては、当該対象事業に係る最後の事後調査報告書について条例第40条に規定する縦覧期間が満了する日）までの間、引き続きそのウェブサイトにおいて図書等を公開するものとする。\n２　事業者は、前項に規定する日の経過後においても、引き続きそのウェブサイトにおいて図書等を公開するよう努めるものとする。\n（事業者によるサービス提供）\n第４条　事業者は、次の各号に掲げる期間において、それぞれ当該各号に定めるサービスを提供するよう努めるものとする。\n(1)　条例に規定する縦覧期間　ウェブサイトに掲載した図書等の印刷及び紙媒体による図書等の貸出し\n(2)　前条の規定により公開を行う期間　ウェブサイトに掲載した図書等の印刷\n（地位の承継）\n第５条　事業者は、その地位が他の者に承継されるときは、当該承継する者により引き続き第３条の規定による公開が行われるよう、必要な措置を講ずるものとする。\n２　事業者の地位を承継した者は、この要綱の規定の適用において、事業者とみなす。\n（市長への通知）\n第６条　事業者は、次の各号のいずれかに該当したときは、速やかに、その旨を市長に通知するものとする。\n(1)　第３条の規定による公開を終了したとき。\n(2)　第３条の規定による公開を行うウェブサイトのアドレスその他の公開の方法を変更したとき。\n(3)　事業者の地位を承継したとき。\n（市民への周知）\n第７条　市長は、事業者が第３条の規定による公開を行った場合は、札幌市の公式ウェブサイトにおいて、市民に周知するものとする。\n２　市長は、前項の周知に係る公開が終了したときは、当該周知を終了するものとする。\n（見解書等の公開）\n第８条　市長は、見解書その他の条例に係る公文書（札幌市情報公開条例（平成11年条例第41号）第２条第１項第２号に規定する公文書をいう。）のうち、第１条の目的に資すると認めるものを、札幌市の公式ウェブサイトへの掲載その他の方法により公開することができる。ただし、図書等については、事業者の同意を得たものに限る。\n２　前項ただし書の規定は、法令又は条例若しくは他の条例の規定により図書等を公開することとされ、又は公開することができるとされている場合には、適用しない。\n（都市計画決定権者が手続を行う場合の読替え）\n第９条　条例第43条第１項から第４項までの規定により都市計画決定権者が計画段階配慮事項についての検討、環境影響評価その他の手続を行う場合におけるこの要綱の規定の適用については、この要綱中「事業者」とあるのは、「都市計画決定権者」とする。ただし、事後調査報告書（その要約書を含む。）に係る規定については、この限りでない。", "prev": "旧要綱", "check": true}, {"id": "旧要綱", "title": "札幌市環境影響評価条例に係る図書等の縦覧期間終了後の公開に関する要綱", "text": "（目的）\n第１条　この要綱は、札幌市環境影響評価条例（平成11年条例第47号。以下「条例」という。）に規定された配慮書、方法書、準備書、事後調査報告書及び見解書等の関係書類（以下「図書等」という。）の縦覧期間終了後に、市長が当該図書等を継続して公開するに当たって必要な事項を定めることにより、各手続間の連続性を確保し、環境影響評価制度におけるコミュニケーションの促進に寄与することを目的とする。\n（用語）\n第２条　この要綱において使用する用語は、特段の定めがある場合を除き、条例及び札幌市環境影響評価条例施行規則（平成12年規則第21号。以下「施行規則」という。）並びに札幌市環境影響評価審議会規則（平成12年規則第22号。以下「審議会規則」という。）において使用する用語の例による。\n（対象図書等）\n第３条　この要綱の対象となる図書等は、別表１及び別表２の左欄に示すものとする。\n（縦覧期間終了後の公開等の同意）\n第４条　市長は、条例に規定する縦覧期間が終了した図書等について、継続して公開する場合は、事業者（都市計画決定を要する事業の場合は「都市計画決定権者」と読み替える。以下同様とする。）から公開について同意を得るものとする。\n２　事業者は、前項に係る同意の是非について、条例で規定する図書等の縦覧開始時に様式１により市長に届け出るものとする。\n（公開の方法）\n第５条　市長が図書等の公開する場合は、次の各号のとおりとする。\n(1)　インターネットの利用による場合　札幌市の公式ウェブサイトにおいて公開する。\n(2)　インターネット以外（冊子等）による場合　札幌市環境局環境都市推進部の事務室内において公開する。\n（公開期間）\n第６条　図書等の公開期間は、別表１及び別表２の右欄に示すとおりとする。\n（公開の中止）\n第７条　前条に規定する図書等の公開期間において、事業者は、市長に対し図書等の公開の中止を申し出ることができる。\n２　前項の申出は、様式２により行うものとする。\n（図書等に係る電磁的記録）\n第８条　事業者は、第４条の規定による公開に同意した場合、図書等に係る電磁的記録を次の各号の仕様のとおり市長に提出するものとする。\n（著作権への配慮）\n第９条　市長は、図書等を公開する場合、著作権法（昭和45年法律第48号）に基づく著作者の権利について必要な保護を図らなければならない。\n（事業者によるサービス提供）\n第10条　事業者は、条例に規定する図書等の縦覧期間及びこの要綱に規定する市長による公開期間において、次の各号に掲げるサービスを提供するよう努めるものとする。\n(1)　ウェブサイト上に掲載した図書等の印刷\n(2)　紙媒体による図書等の貸出し\n２　事業者は、前項に係る同意の是非について、条例で規定する図書等の縦覧開始時に様式３により市長に届け出るものとする。\n３　事業者は前項の同意を取り消す場合は、第１項に規定する期間内に、様式４により市長に届け出るものとする。\n別表１\n条例第６条の５に規定する配慮書及びその要約書の縦覧終了日の翌日から条例第10条に規定する方法書の縦覧終了日まで\n条例第10条に規定する方法書及びその要約書の縦覧終了日の翌日から条例第19条に規定する準備書の縦覧終了日まで\n条例第19条に規定する準備書及びその要約書の縦覧終了日の翌日から条例第28条に規定する評価書の縦覧終了日まで\n条例第28条に規定する評価書及びその要約書の縦覧終了日の翌日から条例第38条第２項で規定する対象事業の完了の告示日まで\n条例第28条に規定する評価書及びその要約書の縦覧終了日の翌日から条例第40条に規定する事後調査報告書のうち最終の事後調査報告書の縦覧終了日まで\n公開なし（条例第40条に規定する縦覧期間のみ）\n別表２\n条例第６条の９に規定する見解書の縦覧終了日の翌日から条例第10条に規定する方法書の縦覧開始日の前日まで\n条例第13条に規定する見解書の縦覧終了日の翌日から条例第19条に規定する準備書の縦覧開始日の前日まで\n条例第23条に規定する見解書の縦覧終了日の翌日から条例第28条に規定する評価書の縦覧開始日の前日まで\n条例第41条の３に規定する見解書の縦覧終了日の翌日から最終の事後調査報告書の縦覧開始日の前日まで\n公開なし（条例第41条の４に規定する縦覧期間のみ）\n様式１\n札幌市環境影響評価に係る図書等の縦覧期間終了後の公開に関する要綱に規定する図書等の公開について、下記のとおり届け出ます。\n様式２\n図書等の公開の中止申出書\n様式３\n図書等の印刷・貸出しの同意について\n札幌市環境影響評価に係る図書等の縦覧期間終了後の公開に関する要綱に規定する図書等の印刷・貸出しについて、下記のとおり届け出ます。\n様式４\n図書等の印刷・貸出しの同意取消申出書", "prev": "", "check": false}, {"id": "条例", "title": "札幌市環境影響評価条例", "text": "（配慮書の作成等）\n第６条の３　第一種事業を実施しようとする者は、計画段階配慮事項についての検討を行った結果について、技術指針で定めるところにより、次に掲げる事項を記載した計画段階環境配慮書（以下「配慮書」という。）を作成しなければならない。\n（配慮書についての公告及び縦覧等）\n第６条の５　第一種事業を実施しようとする者は、前条の規定による送付を行った後、配慮書について環境の保全の見地からの意見を求めるため、規則で定めるところにより、配慮書を作成した旨その他規則で定める事項を公告し、当該配慮書及び配慮書に係る要約書を公告の日から起算して30日間縦覧に供するとともに、規則で定めるところにより、インターネットの利用その他の方法により公表しなければならない。\n（配慮書に係る見解書の送付）\n第６条の８　第一種事業を実施しようとする者は、前条第３項の規定による意見書の写しの送付を受けたときは、速やかに、市長に対し、当該意見書についての第一種事業を実施しようとする者の見解を記載した書類（以下「配慮書に係る見解書」という。）を送付しなければならない。\n（配慮書に係る見解書についての告示及び縦覧）\n第６条の９　市長は、配慮書に係る見解書の送付を受けたときは、当該配慮書に係る見解書が作成された旨その他規則で定める事項を告示し、規則で定めるところにより、当該配慮書に係る見解書を告示の日から起算して20日間縦覧に供しなければならない。\n（方法書の作成）\n第８条　事業者は、対象事業に係る環境影響評価を行う方法について、技術指針で定めるところにより、次に掲げる事項を記載した環境影響評価方法書（以下「方法書」という。）を作成しなければならない。\n（方法書についての公告及び縦覧等）\n第10条　事業者は、前条の規定による送付を行った後、規則で定めるところにより、方法書を作成した旨その他規則で定める事項を公告し、当該方法書及び方法書に係る要約書を公告の日から起算して30日間縦覧に供するとともに、規則で定めるところにより、インターネットの利用その他の方法により公表しなければならない。\n（方法書に係る見解書の送付）\n第12条　事業者は、前条第３項の規定による意見書の写しの送付を受けたときは、速やかに、市長に対し、同条第１項の規定により述べられた意見についての事業者の見解を記載した書類（以下「方法書に係る見解書」という。）を送付しなければならない。\n（方法書に係る見解書についての告示及び縦覧）\n第13条　市長は、方法書に係る見解書の送付を受けたときは、当該見解書が作成された旨その他規則で定める事項を告示し、規則で定めるところにより、当該見解書を告示の日から起算して20日間縦覧に供しなければならない。\n（準備書の作成）\n第17条　事業者は、技術指針で定めるところにより、当該環境影響評価の結果に係る次に掲げる事項を記載した環境影響評価準備書（以下「準備書」という。）を作成しなければならない。\n（準備書についての公告及び縦覧等）\n第19条　事業者は、前条の規定による送付を行った後、規則で定めるところにより、準備書を作成した旨その他規則で定める事項を公告し、当該準備書及び準備書に係る要約書を公告の日から起算して30日間縦覧に供するとともに、規則で定めるところにより、インターネットの利用その他の方法により公表しなければならない。\n（準備書に係る見解書の送付）\n第22条　事業者は、速やかに、市長に対し、意見についての事業者の見解を記載した書類（以下「準備書に係る見解書」という。）を送付しなければならない。\n（準備書に係る見解書についての告示及び縦覧）\n第23条　市長は、準備書に係る見解書の送付を受けたときは、当該見解書が作成された旨その他規則で定める事項を告示し、規則で定めるところにより、当該見解書を告示の日から起算して20日間縦覧に供しなければならない。\n（評価書の作成）\n第26条　事業者は、審査意見書に記載された市長の意見を勘案し、次に掲げる事項を記載した環境影響評価書（以下「評価書」という。）を、技術指針で定めるところにより、作成しなければならない。\n（評価書についての公告及び縦覧等）\n第28条　事業者は、前条の規定による送付を行った後、規則で定めるところにより、評価書を作成した旨その他規則で定める事項を公告し、当該評価書及び評価書に係る要約書を公告の日から起算して30日間縦覧に供するとともに、規則で定めるところにより、インターネットの利用その他の方法により公表しなければならない。\n（対象事業の完了の届出）\n第38条　事業者は、対象事業を完了したときは、遅滞なく、規則で定めるところにより、その旨を市長に書面により届け出なければならない。\n２　市長は、前項の規定による届出があったときは、その旨を告示するものとする。\n（事後調査報告書の作成等）\n第39条　事業者は、評価書に記載された事後調査の計画に基づいて、技術指針で定めるところにより、事後調査を行い、次に掲げる事項を記載した事後調査報告書を当該計画で定める時期ごとに作成し、速やかに、市長に対し、これを送付しなければならない。\n（事後調査報告書についての公告及び縦覧等）\n第40条　事業者は、前条の規定による送付を行った後、規則で定めるところにより、事後調査報告書を作成した旨その他規則で定める事項を公告し、当該事後調査報告書を公告の日から起算して30日間縦覧に供するとともに、規則で定めるところにより、インターネットの利用その他の方法により公表しなければならない。\n（事後調査報告書についての意見書の提出）\n第41条　事後調査報告書について環境の保全の見地からの意見を有する者は、前条の公告の日から、同条に規定する縦覧期間満了の日の翌日から起算して２週間を経過する日までの間に、市長に対し、意見書の提出により、これを述べることができる。\n２　前項の意見書の提出に関し必要な事項は、規則で定める。\n３　市長は、第１項に規定する期間を経過した後、速やかに、事業者に対し、同項の規定により提出された意見書の写し（同項の意見書が提出されなかった場合には、その旨を記載した書面）を送付するものとする。\n（事後調査報告書に係る見解書の送付）\n第41条の２　事業者は、前条第３項の規定による意見書の写しの送付を受けたときは、速やかに、市長に対し、同条第１項の規定により述べられた意見について事業者の見解を記載した書類（以下「事後調査報告書に係る見解書」という。）を送付しなければならない。\n（事後調査報告書に係る見解書についての告示及び縦覧）\n第41条の３　市長は、事後調査報告書に係る見解書の送付を受けたときは、当該事後調査報告書に係る見解書が作成された旨その他規則で定める事項を告示し、規則で定めるところにより、当該事後調査報告書に係る見解書を告示の日から起算して20日間縦覧に供しなければならない。\n（事後調査報告書についての市長の意見）\n第41条の４　市長は、事後調査報告書に係る見解書の送付を受けたとき（第41条第１項の意見書が提出されなかった場合には、その旨を記載した書面を事業者に送付したとき）は、必要に応じ、規則で定める期間内に、事業者に対し、事後調査報告書について環境の保全の見地からの意見を書面により述べることができる。\n２　前項の場合において、市長は、規則で定めるところにより、札幌市環境影響評価審議会の議を経るものとする。\n３　第１項の場合において、市長は、第41条第１項の規定により述べられた意見及び事後調査報告書に係る見解書に記載された事業者の見解に配意するものとする。\n４　市長は、第１項の意見を述べたときは、当該意見を記載した書面を公表するものとする。\n第43条　第一種事業が都市計画に定められる場合については、都市計画決定権者が計画段階配慮事項についての検討、環境影響評価その他の手続を行うものとする。\n２　特定地域における第二種事業については、都市計画決定権者が計画段階配慮事項についての検討その他の手続を行うものとする。\n３　第７条第１項の規定による届出は、都市計画決定権者が行うものとする。\n４　第二種事業については、都市計画決定権者が環境影響評価その他の手続を行うものとする。", "prev": "", "check": false}], "rules": [{"文書": "新要綱", "箇所": "第3条", "主体": "事業者", "対象": "図書等", "覆う規定": "", "ID": "R1", "行為": "ウェブ公開", "区分": "義務", "条件": "事後調査あり でない", "開始": "縦覧満了日+1", "終了": "完了告示日", "原文": "条例第38条第２項の規定による告示の日（事後調査を行う場合にあっては、当該対象事業に係る最後の事後調査報告書について条例第40条に規定する縦覧期間が満了する日）までの間"}, {"文書": "新要綱", "箇所": "第3条", "主体": "事業者", "対象": "図書等", "覆う規定": "", "ID": "R2", "行為": "ウェブ公開", "区分": "義務", "条件": "事後調査あり", "開始": "縦覧満了日+1", "終了": "最終報告書縦覧満了日", "原文": "条例第38条第２項の規定による告示の日（事後調査を行う場合にあっては、当該対象事業に係る最後の事後調査報告書について条例第40条に規定する縦覧期間が満了する日）までの間"}, {"文書": "条例", "箇所": "第40条", "主体": "事業者", "対象": "図書等", "覆う規定": "", "ID": "R3", "行為": "縦覧", "区分": "義務", "条件": "事後調査あり", "開始": "最終報告書公告日", "終了": "最終報告書縦覧満了日", "原文": "当該事後調査報告書を公告の日から起算して30日間縦覧に供する"}, {"文書": "条例", "箇所": "第41条", "主体": "市民", "対象": "最終報告書", "覆う規定": "R2,R3", "ID": "R4", "行為": "意見提出", "区分": "権限", "条件": "事後調査あり", "開始": "最終報告書公告日", "終了": "最終報告書縦覧満了日+14", "原文": "同条に規定する縦覧期間満了の日の翌日から起算して２週間を経過する日までの間"}], "prem": [{"式": "縦覧満了日 = 公告日+29", "説明": "縦覧は公告日から30日間"}, {"式": "最終報告書縦覧満了日 = 最終報告書公告日+29", "説明": "条例第40条"}, {"式": "縦覧満了日 < 最終報告書公告日", "説明": "報告書は評価書の後"}, {"式": "縦覧満了日 < 完了告示日", "説明": "完了は縦覧の後"}, {"式": "廃止 ならば 発生(完了告示日) でない", "説明": "廃止すると完了しない"}, {"式": "廃止 ならば 発生(最終報告書公告日) でない", "説明": "廃止すると報告書も出ない"}, {"式": "廃止 ならば 発生(最終報告書縦覧満了日) でない", "説明": "同上"}], "ans": {}, "human": {}, "pasted": {}};
-const SAMPLE2 = {"v": 1, "id": "", "name": "見本（架空の補助金要綱）", "docs": [{"id": "要綱", "title": "架空市雨水タンク設置補助金交付要綱", "text": "（目的）\n第１条　この要綱は、雨水タンクを設置する者に対し補助金を交付することについて、架空市補助金等交付規則（令和５年規則第10号。以下「規則」という。）に定めるもののほか、必要な事項を定めるものとする。\n（補助対象）\n第２条　補助の対象は、容量が100リットル以上の雨水タンクとする。\n２　補助金の交付を受けられる者は、市内に住所を有する18歳以上の者とする。\n（補助金の額）\n第３条　補助金の額は、次の各号に掲げる区分に応じ、当該各号に定める額とする。\n(1)　設置費が５万円未満の場合　設置費の２分の１に相当する額\n(2)　設置費が５万円を超え10万円以下の場合　設置費の３分の１に相当する額\n(3)　設置費が10万円を超える場合　４万円\n（補助金の上限）\n第４条　前条の規定により算出した補助金の額は、３万円を上限とする。\n（額の通知）\n第５条　市長は、補助金の額（３万円を超えるときは、３万円）を通知するものとする。", "prev": "旧要綱", "check": true}, {"id": "旧要綱", "title": "架空市雨水タンク設置補助金交付要綱", "text": "（目的）\n第１条　この要綱は、雨水タンクを設置する者に対し補助金を交付することについて、架空市補助金等交付規則（令和５年規則第10号。以下「規則」という。）に定めるもののほか、必要な事項を定めるものとする。\n（補助対象）\n第２条　補助の対象は、容量が100リットル以上の雨水タンクとする。\n２　補助金の交付を受けられる者は、市内に住所を有する18歳以上の者とする。\n（補助金の額）\n第３条　補助金の額は、次の各号に掲げる区分に応じ、当該各号に定める額とする。\n(1)　設置費が５万円未満の場合　設置費の２分の１に相当する額\n(2)　設置費が５万円を超え10万円以下の場合　設置費の３分の１に相当する額\n(3)　設置費が10万円を超える場合　３万円\n（補助金の上限）\n第４条　前条の規定により算出した補助金の額は、３万円を上限とする。\n（額の通知）\n第５条　市長は、補助金の額（３万円を超えるときは、３万円）を通知するものとする。", "prev": "", "check": false}, {"id": "規則", "title": "架空市補助金等交付規則", "text": "（趣旨）\n第１条　この規則は、補助金等の交付に関し必要な事項を定めるものとする。\n（対象の基準）\n第２条　補助の対象となる雨水タンクは、容量が200リットル以上のものとする。\n２　補助金の交付を受けられる者は、18歳を超える者とする。", "prev": "", "check": false}], "nums": [{"文書": "要綱", "箇所": "第3条", "項目": "補助額", "単位": "円", "区分": "算定", "ID": "N1", "条件": "設置費 < 50000", "式": "設置費 * 1/2", "原文": "設置費が５万円未満の場合　設置費の２分の１に相当する額"}, {"文書": "要綱", "箇所": "第3条", "項目": "補助額", "単位": "円", "区分": "算定", "ID": "N2", "条件": "設置費 > 50000 かつ 設置費 <= 100000", "式": "設置費 * 1/3", "原文": "設置費が５万円を超え10万円以下の場合　設置費の３分の１に相当する額"}, {"文書": "要綱", "箇所": "第3条", "項目": "補助額", "単位": "円", "区分": "算定", "ID": "N3", "条件": "設置費 > 100000", "式": "40000", "原文": "設置費が10万円を超える場合　４万円"}, {"文書": "要綱", "箇所": "第4条", "項目": "補助額", "単位": "円", "区分": "上限", "ID": "N4", "条件": "", "式": "30000", "原文": "３万円を上限とする"}, {"ID": "N5", "文書": "要綱", "箇所": "第2条", "項目": "対象タンク", "単位": "リットル", "区分": "基準", "条件": "", "式": "容量 >= 100", "原文": "容量が100リットル以上の雨水タンク"}, {"ID": "N6", "文書": "規則", "箇所": "第2条", "項目": "対象タンク", "単位": "リットル", "区分": "基準", "条件": "", "式": "容量 >= 200", "原文": "容量が200リットル以上のもの"}]};
+const SAMPLE2 = {"v": 1, "id": "", "name": "見本（架空の補助金要綱）", "docs": [{"id": "要綱", "title": "架空市雨水タンク設置補助金交付要綱", "text": "（目的）\n第１条　この要綱は、雨水タンクを設置する者に対し補助金を交付することについて、架空市補助金等交付規則（令和５年規則第10号。以下「規則」という。）に定めるもののほか、必要な事項を定めるものとする。\n（補助対象）\n第２条　補助の対象は、規則第２条の規定にかかわらず、容量が100リットル以上の雨水タンクとする。\n２　補助金の交付を受けられる者は、市内に住所を有する18歳以上の者とする。\n（補助金の額）\n第３条　補助金の額は、次の各号に掲げる区分に応じ、当該各号に定める額とする。\n(1)　設置費が５万円未満の場合　設置費の２分の１に相当する額\n(2)　設置費が５万円を超え10万円以下の場合　設置費の３分の１に相当する額\n(3)　設置費が10万円を超える場合　４万円\n（補助金の上限）\n第４条　前条の規定により算出した補助金の額は、３万円を上限とする。\n（額の通知）\n第５条　市長は、補助金の額（３万円を超えるときは、３万円）を通知するものとする。", "prev": "旧要綱", "check": true}, {"id": "旧要綱", "title": "架空市雨水タンク設置補助金交付要綱", "text": "（目的）\n第１条　この要綱は、雨水タンクを設置する者に対し補助金を交付することについて、架空市補助金等交付規則（令和５年規則第10号。以下「規則」という。）に定めるもののほか、必要な事項を定めるものとする。\n（補助対象）\n第２条　補助の対象は、規則第２条の規定にかかわらず、容量が100リットル以上の雨水タンクとする。\n２　補助金の交付を受けられる者は、市内に住所を有する18歳以上の者とする。\n（補助金の額）\n第３条　補助金の額は、次の各号に掲げる区分に応じ、当該各号に定める額とする。\n(1)　設置費が５万円未満の場合　設置費の２分の１に相当する額\n(2)　設置費が５万円を超え10万円以下の場合　設置費の３分の１に相当する額\n(3)　設置費が10万円を超える場合　３万円\n（補助金の上限）\n第４条　前条の規定により算出した補助金の額は、３万円を上限とする。\n（額の通知）\n第５条　市長は、補助金の額（３万円を超えるときは、３万円）を通知するものとする。", "prev": "", "check": false}, {"id": "規則", "title": "架空市補助金等交付規則", "text": "（趣旨）\n第１条　この規則は、補助金等の交付に関し必要な事項を定めるものとする。\n（対象の基準）\n第２条　補助の対象となる雨水タンクは、容量が200リットル以上のものとする。\n２　補助金の交付を受けられる者は、18歳を超える者とする。", "prev": "", "check": false}], "nums": [{"文書": "要綱", "箇所": "第3条", "項目": "補助額", "単位": "円", "区分": "算定", "ID": "N1", "条件": "設置費 < 50000", "式": "設置費 * 1/2", "原文": "設置費が５万円未満の場合　設置費の２分の１に相当する額"}, {"文書": "要綱", "箇所": "第3条", "項目": "補助額", "単位": "円", "区分": "算定", "ID": "N2", "条件": "設置費 > 50000 かつ 設置費 <= 100000", "式": "設置費 * 1/3", "原文": "設置費が５万円を超え10万円以下の場合　設置費の３分の１に相当する額"}, {"文書": "要綱", "箇所": "第3条", "項目": "補助額", "単位": "円", "区分": "算定", "ID": "N3", "条件": "設置費 > 100000", "式": "40000", "原文": "設置費が10万円を超える場合　４万円"}, {"文書": "要綱", "箇所": "第4条", "項目": "補助額", "単位": "円", "区分": "上限", "ID": "N4", "条件": "", "式": "30000", "原文": "３万円を上限とする"}, {"ID": "N5", "文書": "要綱", "箇所": "第2条", "項目": "対象タンク", "単位": "リットル", "区分": "基準", "条件": "", "式": "容量 >= 100", "原文": "容量が100リットル以上の雨水タンク"}, {"ID": "N6", "文書": "規則", "箇所": "第2条", "項目": "対象タンク", "単位": "リットル", "区分": "基準", "条件": "", "式": "容量 >= 200", "原文": "容量が200リットル以上のもの"}]};
 
 // ───────── 一括出力（すべての結果を1つの文にまとめる。不具合を知らせるときにも使う） ─────────
 /** 文書から何を読み取れたか（条・項・号・別表と様式・附則の数） */
@@ -1587,7 +1638,7 @@ function egovNote(d) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-30e';
+const VERSION = '2026-12-31a';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -1993,7 +2044,6 @@ async function egovImport() {
   const made = got.map(function (g, i) {
     const o = egovRead(g.tree), id = egovName(g.type, used, i > 0); used.push(id); if (o.amends) amends.push(id + ' ' + o.amends + '件');
     const d = { id: id, title: g.title, text: o.text, prev: '', check: !i && !ref2, src: { num: g.num, date: g.date, url: 'https://laws.e-gov.go.jp/law/' + g.rev.replace('_', '/'), got: stamp().slice(0, 10), mk: mark(o.text), n: o.n } };
-    d.src.read = counts(parseDoc(d)).slice(0, 3);
     const diff = egovDiff(o.n, d), none = !o.n[0]; if (diff.length || none) bad = true;
     msg.push('「' + id + '」：' + (none ? '本則に条がないため、点検できません。' : diff.length ? diff.join('、') + '。読み取れていない条があり、指摘が当てにならないことがあります。' : '条・項・号の数は e-Gov のデータと一致。'));
     return d;
