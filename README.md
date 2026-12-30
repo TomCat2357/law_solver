@@ -38,7 +38,8 @@
 | `コード.gs` | サーバー側。ドライブへの保存、Google ドキュメントの読込み、Z3 の保管、Gemini の呼出し |
 | `index.html` | 画面側。条文の読み取りと判定のすべて |
 | `test/` | 判定部分と反映の手順のテスト。設置には不要 |
-| `package.json`、`tools/deploy.js` など | clasp で反映するための設定。手で貼り付けるなら不要 |
+| `deploy.ps1` | clasp で反映する PowerShell スクリプト（`.\deploy.ps1 -h` で使い方） |
+| `package.json`、`tools/deploy.js` など | 同じことを npm で行うためのもの。Windows 以外で使う |
 
 ## まず試す
 
@@ -90,27 +91,37 @@ API キーをコードに書いたり、このリポジトリに入れたりし�
 
 1. 上の手順で、一度ウェブアプリとしてデプロイしておきます。
 2. [Apps Script の設定](https://script.google.com/home/usersettings)で「Google Apps Script API」をオンにします。
-3. このリポジトリを手元に置き、そのフォルダーで次を実行します。
+3. このリポジトリを手元に置き、そのフォルダーの PowerShell で次を実行します。最後の行で、送り先を覚えてそのまま反映します。
 
+```powershell
+npm install -g @google/clasp
+clasp login
+.\deploy.ps1 -ScriptId "https://script.google.com/home/projects/…/edit"
 ```
-npm install
-npm run login
-npm run setup -- "エディターのURL" "ウェブアプリのURL"
-```
 
-エディターの URL は `https://script.google.com/home/projects/…/edit`、ウェブアプリの URL は「デプロイを管理」に出る、末尾が `/exec` のものです。
+`-ScriptId` には、Apps Script のエディターの URL を入れます。デプロイが2つ以上あるときは、更新するウェブアプリの URL（末尾が `/exec`）を `-WebAppUrl` で1回だけ指定します。
 
-反映するときは、次を実行します。
+2回目からは、次だけで反映できます。
 
-```
+```powershell
 git pull
-npm run deploy
+.\deploy.ps1
 ```
+
+| 指定 | 動き |
+|---|---|
+| `-Stage push` | 送るだけで、ウェブアプリは前の版のままにする（末尾が `/dev` のテスト用 URL で確かめられる） |
+| `-Access domain` など、`-ExecuteAs accessing` など | 使える人の範囲、実行するユーザーを変える |
+| `-Copy code`、`-Copy index` | ファイルの内容をクリップボードへコピーする（手で貼り付けるとき用） |
+| `-Open` | 終わった後にエディターを開く |
+| `-WhatIf` | 何をするかを表示するだけで、実行しない |
 
 - テストに通ったときだけ、`コード.gs` と `index.html` を送り、いまのウェブアプリを新しい版に替えます。
-- 公開範囲などの設定は、Apps Script 側のものをそのまま使います。
+- 公開範囲などの設定は、`-Access` や `-ExecuteAs` を付けない限り、Apps Script 側のものをそのまま使います。
+- Apps Script にだけあるファイルが見つかると、消してしまわないように、送らずに止まります。
 - Apps Script のエディターで直接直した内容は、上書きされます。直前の内容は `.clasp-backup` に1回分だけ残ります。
-- ログインの情報は、自分のパソコンの `.clasprc.json` に保存されます。人に渡したり、リポジトリに入れたりしないでください。やめるときは `npx clasp logout` を実行します。
+- ログインの情報は、自分のパソコンの `.clasprc.json` に保存されます。人に渡したり、リポジトリに入れたりしないでください。やめるときは `clasp logout` を実行します。
+- Windows 以外では、`npm install`、`npm run login`、`npm run setup -- "エディターのURL" "ウェブアプリのURL"` で準備し、`npm run deploy` で反映します。
 
 ### 手で入れ替える
 
