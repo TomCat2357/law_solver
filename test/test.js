@@ -223,6 +223,14 @@ test('番号が旧版のままで行き先が動けば「誤り」、書き換�
   assert.deepStrictEqual(moved(olds + '第４条　第２条の公告及び第３条の報告をする。', olds + '第４条　第３条の公告及び第２条の報告をする。'), []);
   assert.deepStrictEqual(moved(olds + '第４条　第２条の公告及び第３条の報告をする。', news + '第５条　第３条の公告及び第３条の報告をする。'), ['誤り / A / 第5条 / 改正による条ずれ / 第3条']);
 });
+test('書き換えた先が同じ見出しや文の内容に合う条なら、条ずれ・項ずれとしない', function () {
+  const law = function (a) { return a.map(function (x, i) { return '（' + x[0] + '）\n第' + (i + 1) + '条　' + x[1]; }).join('\n') + '\n'; };
+  const A = ['目的', 'この要綱は、甲の事業の適正な実施に必要な事項を定める。'], B = ['改善命令', '市長は、基準に適合しない施設の設置者に対し、改善を命ずることができる。'], C = ['工事の届出', '工事をしようとする者は、あらかじめ、その計画を市長に提出しなければならない。'], N = ['手数料', '申請をする者は、別に定める額の手数料を納めなければならない。'];
+  const t = function (before, after) { return moved(law([A, B, C]) + before, law([A, N, B, C]) + after).map(function (x) { return x.split(' / ')[4]; }); };
+  assert.deepStrictEqual(t('（罰則）\n第４条　第２条の命令に違反した者は、罰する。', '（罰則）\n第５条　第４条の届出をしない者は、罰する。'), []);
+  assert.deepStrictEqual(t('（罰則）\n第４条　第２条の命令に違反した者は、罰する。', '（罰則）\n第５条　第４条の命令に違反した者は、罰する。'), ['第4条']);
+  assert.deepStrictEqual(t('（罰則）\n第４条　第２条の命令に違反した者は、罰する。', '（罰則）\n第５条　第２条の命令に違反した者は、罰する。'), ['第2条']);
+});
 test('項が1つの条の号も、旧版とのずれを比べる', function () {
   const t = function (items) { return '第１条　次の各号に掲げる事業を行う。\n' + items + '\n第２条　第１条第２号の事業は、別に定める。'; };
   const a = '一　道路の建設に関する事業\n二　河川の改修に関する事業', b = '一　道路の建設に関する事業\n二　公園の緑化を進める施策\n三　河川の改修に関する事業';
@@ -333,6 +341,33 @@ test('全角のカンマと小数点を読む', function () { assert.deepStrictE
 test('漢数字の数量を読み、「第3回」は読まない', function () { assert.deepStrictEqual(nums('第３回及び第三回は、三十日以内、二分の一、十八歳以上とする。'), ['30日以内', '0.5割合', '18歳以上']); });
 test('別の物の寸法を、区分の重なりとしない', function () { only(run(doc('第１条　次に掲げるもの\n(1)　高さが10メートル以下のもの\n(2)　幅が３メートル以上のもの')), []); });
 test('区分の抜けを見つける', function () { assert.deepStrictEqual(found(run(doc('第１条　次の区分による。\n(1)　設置費が５万円未満の場合\n(2)　設置費が５万円を超える場合'))), ['要確認 / A / 第1条第1号 / 区分の抜け / 「5万円未満」と「5万円を超える」']); });
+const tiers = function (t) { return Array.from(run(doc(t)).findings).filter(function (f) { return /^区分/.test(f.kind); }).map(line); };
+const tbl = function (rows) { return tiers('第１条　別表による。\n別表（第１条関係）\n' + rows.join('\n')); };
+test('量の違う号・離れた号は、区分の重なりや抜けとしない', function () {
+  assert.deepStrictEqual(tiers('第１条　次の要件とする。\n(1)　予定地の面積は、おおむね200平方メートル以上500平方メートル以下であること。\n(2)　住宅の延べ面積は、200平方メートル以下であること。'), []);
+  assert.deepStrictEqual(tiers('第１条　次の構造とする。\n(1)　間隔は、40メートル以下であること。\n(2)　入口の幅及び高さは、2メートル以上であること。'), []);
+  assert.deepStrictEqual(tiers('第１条　次の構造とする。\n(1)　面積が500平方メートル以下であること。\n(2)　バルコニーを設けること。\n(3)　面積が10平方メートル以上であること。'), []);
+  assert.deepStrictEqual(tiers('第１条　次の区分による。\n(1)　満３歳以上の子ども\n(2)　満３歳以下の子ども'), ['要確認 / A / 第1条第1号 / 区分の重なり / 「3歳以上」と「3歳以下」']);
+});
+test('「4箇月15日以上5箇月未満」を、5箇月未満とは読まない', function () {
+  assert.deepStrictEqual(tbl(['5箇月以上', '100分の100', '4箇月15日以上5箇月未満', '100分の95', '4箇月以上4箇月15日未満', '100分の90']), []);
+});
+test('別表の行の区分は、同じまとまりの中だけで比べる', function () {
+  assert.deepStrictEqual(tbl(['たんす', '高さが3メートル以上のもの', '1,250', '机', '高さが1メートル未満のもの', '250']), []);
+  assert.deepStrictEqual(tbl(['炉', '12キロワット以下', '20', '―', '上記以外のもの', '7キロワットを超え12キロワット以下', '100']), []);
+  assert.deepStrictEqual(tbl(['面積が100平方メートル以上', '面積が100平方メートル以下'].map(function (x, i) { return (i + 1) + '　' + ['道路の', '建物の'][i] + x; })), []);
+  assert.strictEqual(tbl(['期間', '割合', '5箇月未満', '100分の95', '5箇月を超え', '100分の90']).length, 1);
+  assert.strictEqual(tbl(['事業費が100万円未満', '5万円', '事業費が100万円を超え500万円以下', '10万円']).length, 1);
+});
+test('準用する条の範囲や、表の略称を通した別表の引用を「第N条関係」で認める', function () {
+  const rel = function (body) { return Array.from(run(doc(body)).findings).filter(function (f) { return /関係$/.test(f.target); }).map(line); };
+  const T = '別表第１（第１条、第４条関係）\nあ';
+  assert.deepStrictEqual(rel('第１条　別表第１による。\n第２条　い。\n第３条　う。\n第４条　第１条から第３条までの規定は、前項の場合について準用する。\n' + T), []);
+  assert.deepStrictEqual(rel('第１条　別表第１による。\n第２条　い。\n第３条　う。\n第４条　第２条から第３条までの規定は、前項の場合について準用する。\n' + T), ['要確認 / A / 別表1 / 別表・様式 / 第4条関係']);
+  const U = '別表第１（第１条、第２条関係）\nあ';
+  assert.deepStrictEqual(rel('第１条　資格は、別表第１に定める資格基準表（以下「基準表」という。）による。\n第２条　基準表は、区分に応じて適用する。\n' + U), []);
+  assert.deepStrictEqual(rel('第１条　資格は、別表第１に定める資格基準表（以下「基準表」という。）による。\n第２条　区分に応じて適用する。\n' + U), ['要確認 / A / 別表1 / 別表・様式 / 第2条関係']);
+});
 test('食い違う率の前提を知らせる', function () {
   assert.strictEqual(X.buildNumModel([], [{ 式: '補助率 = 1/2' }, { 式: '補助率 = 1/3' }]).errors.length, 1);
   assert.strictEqual(X.buildNumModel([], [{ 式: '補助率 = 1/2' }, { 式: '補助率 = 2分の1' }]).errors.length, 0);
@@ -807,6 +842,55 @@ test('「において準用する」の直後の裸の条は、この文書に�
   assert.deepStrictEqual(labels(pair('法第１条において準用する第１条の３による。')), ['法第1条', '第1条の3']);
   only(run(doc('第１条　あ。\n第２条　乙法第１条において準用する第９条による。')), ['誤り / A / 第2条 / 引用先なし / 第9条']);          // 登録していない法令には移さない
 });
+test('前の引用と並ぶ章の括弧の中の条は、前の引用の文書の条', function () {
+  const r = run(doc('第１条　乙法施行令第22条、第４章の２（第48条の３（第１項に係る部分に限る。）を除く。）、第49条の３、第５章（第50条第５項（住所に係る部分に限る。）及び第７項、第53条第１項を除く。）及び第66条の規定は、準用する。'));
+  only(r, []); assert.ok(Array.from(r.every).every(function (e) { return e.state === '未登録' && e.law === '乙法施行令'; }), JSON.stringify(plain(r.every.map(function (e) { return [e.raw, e.state, e.law]; }))));
+});
+test('別表の行の、文書名のない条は、直前の「法令名（年号第N号）」の行の法令の条', function () {
+  const head = '第１条　別表による。\n', t = function (s) { return run(doc(head + s)); };
+  const r = t('別表（第１条関係）\n乙法（昭和二十二年法律第１号）\n一　第４条第１項の事務\nイ　第５条の事務\n二　この法律（第98条第15項を除く。）の事務\n丙の防止、丁に関する法律（平成３年法律第２号。以下「丙法」という。） の事務\n一　第９条の事務');
+  only(r, ['字句 / A / 別表 / 定義 / 「丙法」']); assert.deepStrictEqual(Array.from(r.every, function (e) { return e.state === '未登録' ? e.law : e.raw; }).slice(1), ['乙法', '乙法', '乙法', '丙の防止、丁に関する法律']);
+  only(t('別表（第１条関係）\n第９条の事務'), ['誤り / A / 別表 / 引用先なし / 第9条']);          // 法令名の行がなければ、この文書の条
+  only(t('別表（第１条関係）\n乙法（昭和二十二年法律第１号）第２条の事務\n第９条の事務'), ['誤り / A / 別表 / 引用先なし / 第9条']);          // 行の途中の法令名は、見出しではない
+  only(t('附　則\n乙法（昭和二十二年法律第１号） の施行の日から施行し、第９条を適用する。'), ['要確認 / A / 附則 / 引用先なし / 第9条']);
+  only(run(doc('第１条　あ。', { id: '法', title: '甲法', check: false }), doc(head + '別表（第１条関係）\n甲法（昭和二十二年法律第１号）\n第１条の事務\n第９条の事務')), ['誤り / A / 別表 / 引用先なし / 甲法第9条']);
+});
+test('並びの2つ目が、前の文書になく、この文書にあれば、この文書の条', function () {
+  const own = function (s) { return run(doc('第１条　あ。\n第２条　次のとおり。\n(6)　い\n第３条　う。\n第４条　え。', { id: '法', title: '甲法施行令', check: false }), doc('第１条　甲法施行令（以下「令」という。）の施行。\n第２条　次のとおり。\n(5)　あ\n(6)　い\n第７条　' + s + 'による。', { id: 'A', title: '甲市甲条例' })); };
+  const to = function (r) { return Array.from(r.every, function (e) { return e.to.split(' ')[0]; }); };
+  assert.deepStrictEqual(to(own('令第３条又は第２条第５号')), ['法', 'A']);
+  assert.deepStrictEqual(to(own('令第３条又は第２条第６号')), ['法', '法']);          // 両方にあるときは、前の文書
+  assert.deepStrictEqual(to(own('令第３条又は第７条')), ['法', '（なし）']);          // 号のない条は移さない（引用の直し忘れを隠さない）
+  assert.deepStrictEqual(to(own('令第３条から第２条第５号まで')), ['法', '法']);          // 範囲の終わりは移さない
+});
+test('法令名の後の章の並びに続く条は、その法令の条', function () {
+  const r = run(doc('第１条　乙に関する法律第２章第４節（第３款を除く。）、第57条の２及び第５章、第93条第１号による。'));
+  only(r, []); assert.ok(Array.from(r.every).every(function (e) { return e.state === '未登録'; }));
+});
+test('「の表の第N号」は、表の番号で、号の引用ではない', function () {
+  only(run(doc('第１条　あ。\n第２条　第１条の表の第２号及び第３号に掲げるもの並びに同号の表の第４号による。')), []);
+});
+test('「第N項において準用する」の項が、前の条になければ、この条の項', function () {
+  const t = '第１条　あ。\n２　い。\n第２条　う。\n２　え。\n３　お。\n４　第２項において準用する第１条第１項若しくは第２項若しくは第３項において準用する第１条の規定による。';
+  only(run(doc(t)), []);
+  only(run(doc(t.replace('若しくは第３項において準用する', '若しくは第３項の'))), ['誤り / A / 第2条第4項 / 引用先なし / 第1条第3項']);
+});
+test('この条にない項番号は、同じ文の直前の引用の条の項', function () {
+  const t = '第１条　あ。\n２　い。\n３　う。\n第２条　前条第３項の規定によりその例によることとされる第２項による。';
+  only(run(doc(t)), []);
+  only(run(doc(t.replace('される第２項', 'される第９項'))), ['誤り / A / 第2条 / 引用先なし / 第2条第9項']);
+});
+test('号の細目はワ以降も並びとして読む', function () {
+  only(run(doc('第１条　あ。\n２　次のとおり。\n(1)　い\n第２条　前条第２項第１号ト及びワ、第１号カによる。')), []);
+});
+test('別表の行の下の「この法律」「この政令」は、行の法令。種類の違う呼び名と、行の法令名がない別表は、この文書', function () {
+  const t = function (s) { return run(doc('第１条　別表による。\n別表（第１条関係）\n' + s)); }, laws = function (r) { return Array.from(r.every, function (e) { return e.state === '未登録' ? e.law : e.raw; }).slice(1); };
+  const r = t('乙法（昭和二十二年法律第１号）\n各号の事務（この法律第20条第１項及び第21条の認可）並びにこの法律第２章（第８条を除く。）の事務\nこの法律第38条の２の規定（第45条において準用する場合を含む。）の事務');          // 条例の別表
+  only(r, []); assert.deepStrictEqual(laws(r), ['乙法', '乙法', '乙法', '乙法', '乙法']);
+  only(t('丙法施行令（昭和二十五年政令第２号）\nこの政令第４条の事務'), []);
+  ['乙法（昭和二十二年法律第１号）\nこの条例第９条の事務', '乙法（昭和二十二年法律第１号）\nこの政令第９条の事務', '丙法施行令（昭和二十五年政令第２号）\nこの法律第９条の事務', '丁規則（昭和三十年規則第３号）\nこの規則第９条の事務', 'この法律第９条の事務'].forEach(function (s) { only(t(s), ['誤り / A / 別表 / 引用先なし / 第9条']); });
+  only(run(doc('第１条　あ。', { id: '法', title: '甲法', check: false }), doc('第１条　別表による。\n別表（第１条関係）\n甲法（昭和二十二年法律第１号）\nこの法律第９条の事務')), ['誤り / A / 別表 / 引用先なし / 甲法第9条']);
+});
 test('条だけの引用に続く裸の項が、その条になく、この条にあれば、この条の項', function () {
   const t = '第１条　あ。\n第２条　い。\n２　う。\n３　え。\n４　';
   only(run(doc(t + '第１条若しくは第４項による。')), []);
@@ -1049,4 +1133,24 @@ test('「の規則で定める」「の政令で定める」は、引用した�
   });
 });
 
+test('小数の率（100分の0.7）を読む', function () {
+  assert.deepStrictEqual(nums('税率は100分の０．７とし、100分の7.25を超えず、千分の五以上とする。'), ['0.007割合', '0.0725割合を超えず', '0.005割合以上']);
+  only(run(doc('第１条　税率は、100分の０．７とする。')), []);          // 率を読めずに、点検全体が止まっていた
+  assert.strictEqual(JSON.stringify(X.nparser('税額 = 課税標準 * 100分の0.7').cond(), function (k, v) { return typeof v === 'bigint' ? String(v) : v; }).indexOf('"n":"7","d":"1000"') > 0, true);
+});
+test('種別の欄が縦に結合された表でも、区分の抜けを見つける', function () {
+  const t = function (s) { return run(doc('第１条　手数料は、別表のとおりとする。\n別表（第１条関係）\n種別\t面積\t手数料\n' + s)); };
+  const kinds = function (r) { return Array.from(r.findings).filter(function (f) { return /区分/.test(f.kind); }).map(function (f) { return f.kind; }); };
+  assert.deepStrictEqual(kinds(t('住宅\t100平方メートル以内\t5,000円\n150平方メートルを超え200平方メートル以内\t9,000円')), ['区分の抜け']);
+  assert.deepStrictEqual(kinds(t('住宅\t100平方メートル以内\t5,000円\n100平方メートルを超えるもの\t7,000円\n倉庫\t50平方メートル以内\t9,000円\n50平方メートルを超えるもの\t9,500円')), []);          // 種別が変わる所は比べない
+});
+test('「に係る」より後の語、「により〜に」の語、引用の前に付く文書名は、引用先に求めない', function () {
+  const t = function (s) { return nai(run(doc('第１条　市長は、認定及び届出に関する事務を行う。\n第２条　' + s))).length; };
+  assert.strictEqual(t('第１条の認定に係る事業を廃止した者は、届け出る。'), 0);
+  assert.strictEqual(t('第１条の規定により車両に表示するものは、届け出る。'), 0);
+  assert.strictEqual(t('第１条の規定により条例第３条の適用を受ける者は、届け出る。'), 0);
+  assert.strictEqual(t('第１条に規定する車両を使用する。'), 1);
+  assert.strictEqual(t('第１条の規定による営業の停止を命ずる。'), 1);
+  assert.strictEqual(t('第１条の規定により許可を受けた者は、届け出る。'), 1);
+});
 console.log('\n' + n + '件中 ' + (n - ng) + '件成功' + (ng ? '、' + ng + '件失敗' : '')); process.exit(ng ? 1 : 0);
