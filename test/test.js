@@ -39,6 +39,48 @@ test('まとめて削除された条を欠番にしない', function () {
   only(run(doc('第１条　あ。\n第２条から第４条まで　削除\n第５条　第１条による。')), []);
   only(run(doc('第１条　あ。\n第２条及び第３条　削除\n第４条　第３条による。')), ['誤り / A / 第4条 / 引用先なし / 第3条']);
 });
+/** 条ごとの「番号:項ごとの号の数」 */
+const shape = function (t) { return Array.from(X.parseDoc(doc(t)).arts, function (a) { return a.key + ':' + a.paras.map(function (p) { return p.items.length; }).join(); }); };
+test('表の行の「別表第一（十三）項ロ」は、別表の見出しではない', function () {
+  assert.deepStrictEqual(shape('第1条　次の表のとおり。\n区分\t設備\n別表第一（十三）項ロに掲げる防火対象物\t甲\n第2条　あ。'), ['1:0', '2:0']);
+  assert.deepStrictEqual(shape('第1条　次の表のとおり。\n別表第1（い）欄（2）項に掲げる建築物\t甲\n第2条　あ。'), ['1:0', '2:0']);
+  assert.deepStrictEqual(Array.from(X.parseDoc(doc('第1条　あ。\n別表第1（第1条関係）\n甲\n別表第2 甲の事務（第1条関係）\n乙')).zones), ['別表1', '別表2']);
+});
+test('本文が「か・は」で始まる条も読み、折返しの「第3条　の規定」は条にしない', function () {
+  assert.deepStrictEqual(shape('第1条　あ。\n（かまど）\n第2条　かまどは、い。\n第3条　はりには、う。'), ['1:0', '2:0', '3:0']);
+  assert.deepStrictEqual(shape('第1条　あ。\n第2条　前条の届出をした者は、\n第3条　の規定により\n届け出る。'), ['1:0', '2:0']);
+  assert.deepStrictEqual(shape('第1条　あ。\n第2条の表は、次のとおりとする。\n第2条の規定による。'), ['1:0']);
+});
+test('「乃至」と枝番の範囲の削除を読む', function () {
+  assert.deepStrictEqual(shape('第1条　あ。\n第2条乃至第4条　削除\n第5条　い。'), ['1:0', '2:0', '3:0', '4:0', '5:0']);
+  assert.deepStrictEqual(shape('第1条　あ。\n第1条の2の3から第1条の2の5まで　削除\n第2条　い。'), ['1:0', '1の2の3:0', '1の2の4:0', '1の2の5:0', '2:0']);
+  assert.deepStrictEqual(shape('第1条　あ。\n第2条から第4条の2まで　削除\n第5条　い。'), ['1:0', '2:0', '3:0', '4:0', '4の2:0', '5:0']);
+});
+test('「②」で始まる項を読み、「①」から始まる号は号のまま', function () {
+  assert.deepStrictEqual(shape('第1条　あ。\n②　前項の規定による。\n一　い\n③　う。\n第2条　え。\n附　則\n第1条　お。'), ['1:0,1,0', '2:0']);
+  assert.deepStrictEqual(shape('第1条　次のとおり。\n①　あ\n②　い'), ['1:2']);
+  assert.deepStrictEqual(shape('第1条　次のとおり。\n(1)　あ\n①　い\n②　う\n(2)　え'), ['1:2']);
+  assert.deepStrictEqual(shape('第1条　次の表のとおり。\n区分\t数\n②　前項の表は、い。'), ['1:0,0']);
+});
+test('表の中や備考で数え直した番号は、号や項にしない', function () {
+  assert.deepStrictEqual(shape('第1条　次の表の区分による。\n区分\t事項\n一　収集年月日\n二　運搬量\n２　前項の帳簿は、次の各号による。\n一　あ\n二　い\n第2条　う。'), ['1:0,2', '2:0']);
+  assert.deepStrictEqual(shape('第1条　次のとおりとする。\n一　次の表による。\n区分\t数\n一　この表において、甲とは、あをいう。\n二　この表において、乙とは、いをいう。\n二　う\n三　え'), ['1:3']);
+  assert.deepStrictEqual(shape('第1条　帳簿は、次の各号による。\n一　次の表の区分による。\n１　事業場の名称\n２　運搬年月日\n１　処分年月日\n２　処分量\n二　あ\n２　前項による。'), ['1:2,0']);
+  assert.deepStrictEqual(shape('第1条　あ。\n２　額は、次の表のとおりとする。\n区分\t額\n備考\n１　この表において甲とは、あをいう。\n２　この表において乙とは、次の各号による。\n(1)　い\n(2)　う\n３　この表は、え。\n３　前項による。'), ['1:0,0,0']);
+});
+test('表の後の号と項は読む', function () {
+  assert.deepStrictEqual(shape('第1条　額は、次のとおりとする。\n区分\n備考　面積とは、次の各号による。\n(1)　あ\n(2)　い\n(1)　本則の号\n(2)　う'), ['1:2']);
+  assert.deepStrictEqual(shape('第1条　あ。\n２　額は、次のとおりとする。\n区分\n備考\n１　この表の甲とは、あをいう。\n２　この表の乙とは、いをいう。\n３　市長は、前項の額を減額することができる。\n第2条　う。'), ['1:0,0,0', '2:0']);
+  assert.deepStrictEqual(shape('第1条　次の各号による。\n一　次の表の区分による。\n区分\t数\n二　「甲」とあるのは「乙」と読み替えるものとする。\n三　あ\n四　い\n第2条　う。'), ['1:4', '2:0']);
+  assert.deepStrictEqual(shape('第1条　次の表のとおりとする。\n区分\t数\n２　前項の表は、次に掲げる。\n一　あ'), ['1:0,1']);
+});
+test('例規集のページ末尾の「条項目次」は別表や様式と読まない', function () {
+  const d = X.parseDoc(doc('第１条　この要綱は、あ。\n別表第１(第１条関係)\n額\n甲市補助金交付要綱\n条項目次\n沿革\n　本則\n第１条(趣旨)\n　附　則\n附則(令和７年条例第１号)\n別表第１(第１条関係)\n別表第２及び別表第３　削除\n読み上げる'));
+  assert.deepStrictEqual(Array.from(d.zones), ['別表1']); assert.strictEqual(d.arts.length, 1); assert.strictEqual(d.fu, 0);
+});
+test('「別表第４から別表第７まで　削除」の途中の別表も読む', function () {
+  assert.deepStrictEqual(Array.from(X.parseDoc(doc('第１条　別表第５による。\n別表第３(第１条関係)\n甲\n別表第４から別表第７まで　削除\n様式第２号及び様式第３号　削除')).zones), ['別表3', '別表4', '別表5', '別表6', '別表7', '様式2', '様式3']);
+});
 test('タブ区切りと段落内改行を読む', function () { assert.strictEqual(run(doc('第１条\tあ。\r第２条\tい。')).stats.articles.A, 2); });
 test('条を1つも読めない文書は「点検できていない」と出す', function () {
   only(run(doc('１　目的\nこの要領は、あ。')), ['誤り / A / 全体 / 読み取り / 条']);

@@ -76,8 +76,12 @@ function noHistory(l) { return l.replace(HIST1, '$1').replace(HIST2, '$1').trim(
 function parseDoc(d) {
   const arts = []; let art = null, para = null, item = null, zone = '', pendingCap = '', fu = 0, lastNo = 0;
   const lines = norm(d.text).split('\n').map(function (l) { return noHistory(l.trim()); }).filter(Boolean);
+  // 例規集のページ末尾の一覧（見出しだけの行が続く）は読まない
+  const isHead = function (l) { return /^(?:第\d+(?:編|章|節|款|目)(?:の\d+)*(?: [^。]*)?|第\d+(?:条|項)(?:の\d+)*(?: ?（.*）| .{0,40})?|第\d+号様式.*|(?:附 ?則|別表|別記|様式).*|（[^（）]*）|沿革|本則|読み上げる)$/.test(l); };
   const tail = lines.findIndex(function (l) { return /^(?:体系|沿革)情報$/.test(l); });
-  if (tail > 0) { let e = tail; while (e > 0 && /^(?:第\d+(?:編|章|節|款|目|条|項)(?:の\d+)*(?: ?（.*）| .{0,40})?|第\d+号様式.*|(?:附則|別表|別記|様式).*|（[^（）]*）)$/.test(lines[e - 1])) e--; lines.length = e; }
+  if (tail > 0) { let e = tail; while (e > 0 && isHead(lines[e - 1])) e--; lines.length = e; }
+  const toc = lines.lastIndexOf('条項目次');
+  if (toc > 0 && lines.slice(toc + 1).every(isHead)) lines.length = toc;
   const warns = [];
   const units = [];                       // 引用を拾う単位（条・項ごとの文章）
   const cat = function (o, t) { o.text += t; }, seen = {}; let tbl = false;
@@ -89,7 +93,9 @@ function parseDoc(d) {
     units.push({ at: unitAt(), art: art, para: para });
   };
   /** いまの条・項が「次の表のとおり」で終わっているか。読替え表なら 2、ほかの表なら 1 */
-  const inTable = function () { const t = art && para ? paraText(para) : ''; return !/次の表|下の表|次表|下表/.test(t) ? 0 : /読み?替え|掲げる字句/.test(t) && /。$/.test(t) ? 2 : 1; };
+  const TABLE = /次の表|下の表|次表|下表/;
+  // 読替え表は、開いている号（号がなければ項）の文が「次の表…読み替える」のときだけ。別の号の言葉は合わせない
+  const inTable = function () { const t = art && para ? paraText(para) : '', u = t && (item || para).text; return !TABLE.test(t) ? 0 : TABLE.test(u) && /読み?替え|掲げる字句/.test(u) && /。$/.test(u) ? 2 : 1; };
   const lastFu = lines.reduce(function (a, l, i) { return /^附 *則(?=[ （(]|$)/.test(l) ? i : a; }, -1);
   lines.forEach(function (l, li) {
     let m; const T = inTable(); if (T === 2) tbl = true;
@@ -103,19 +109,49 @@ function parseDoc(d) {
       const rest = m[1].replace(/^ *（[^（）]*(?:（[^（）]*）[^（）]*)*）/, '').replace(/^ *抄$/, '').trim();
       if (rest) { para = { n: 1, text: rest, items: [] }; units.push({ at: zone, art: null, para: para }); } return;
     }
-    if (!(tbl && li < lastFu) && (m = l.match(/^(?:別記 *|附則 *(?=別表))?(?:(別表|様式) *第?(\d*)号?((?:の\d+)*)|第(\d+)号((?:の\d+)*)(様式)((?:の\d+)*))(?=[ （(]|$)/)) && !(/^ /.test(l.slice(m[0].length)) ? /[、。はをが]/ : /^[^（(]*[はにのをがで、]/).test(l.slice(m[0].length).replace(/（.*$/, ''))) {
+    if ((m = l.match(/^(別表|様式) *第?(\d+)号? *(?:から|乃至|及び) *(?:\1)? *第?(\d+)号?(?:まで)? +削除。?$/)) && +m[3] > +m[2] && m[3] - m[2] < 100) {          // 別表第4から別表第7まで　削除
+      tbl = false; art = item = null; for (let k = +m[2]; k <= +m[3]; k++) { zone = m[1] + k; para = { n: 0, text: '削除', items: [], lines: ['削除'] }; units.push({ at: zone, art: null, para: para }); } return; }
+    if (!(tbl && li < lastFu) && (m = l.match(/^(?:別記 *|附則 *(?=別表))?(?:(別表|様式) *第?(\d*)号?((?:の\d+)*)|第(\d+)号((?:の\d+)*)(様式)((?:の\d+)*))(?=[ （(]|$)/)) && !/^(?:（[^（）]*）|\(\d+\))+(?:の?[項欄]|[はにをがで、及又])/.test(l.slice(m[0].length)) && !(/^ /.test(l.slice(m[0].length)) ? /[、。はをが]/ : /^[^（(]*[はにのをがで、]/).test(l.slice(m[0].length).replace(/（.*$/, ''))) {
       tbl = false; zone = (m[1] || m[6]) + (m[2] || m[4] || '') + (m[3] || '') + (m[5] || '') + (m[7] || '') + (/^附則/.test(l) ? '（附則）' : ''); art = para = item = null; const rest = l.slice(m[0].length); para = { n: 0, text: rest, items: [], lines: rest ? [rest] : [] }; units.push({ at: zone, art: null, para: para }); return; }
     if (/^第\d+(?:編|章|節|款|目)(?:の\d+)*(?: |$)/.test(l)) { if (!/^(?:別表|様式)/.test(zone)) { art = para = item = null; pendingCap = ''; return; } }
     if (/^（[^（）]{1,60}(?:（[^（）]*）[^（）]*)?[）)]$/.test(l)) { pendingCap = l.replace(/^（|[）)]$/g, ''); return; }
-    if ((m = l.match(/^第(\d+)条((?:の\d+)*) *(?:から|及び|、|～|〜|―|－|-) *第(\d+)条((?:の\d+)*)(?:まで)? +削除。?$/)) && +m[3] >= +m[1] && +m[3] - m[1] < 300) {      // 第2条から第4条まで　削除
+    if ((m = l.match(/^第(\d+)条((?:の\d+)*) *(?:から|乃至|及び|、|～|〜|―|－|-) *第(\d+)条((?:の\d+)*)(?:まで)? +削除。?$/)) && +m[3] >= +m[1] && +m[3] - m[1] < 300) {      // 第2条から第4条まで　削除
+      const a = (m[1] + m[2]).split('の'), b = (m[3] + m[4]).split('の'), z = a.length - 1, head = a.slice(0, z).join('の');
+      if (z && b.length === a.length && b.slice(0, z).join('の') === head && b[z] - a[z] < 300) { for (let k = +a[z]; k <= +b[z]; k++) openArt(head + 'の' + k, '', '削除'); return; }          // 第1条の2の3から第1条の2の6まで
       for (let k = +m[1]; k <= +m[3]; k++) { if (k === +m[1] || !m[2]) openArt(k + (k === +m[1] ? m[2] : ''), '', '削除'); } if (m[4]) openArt(m[3] + m[4], '', '削除'); return; }
     if ((m = l.match(/^第(\d+)条((?:の\d+)*)( *)(（[^（）]{1,40}(?:（[^（）]*）[^（）]*)?）)?( *)(.*)$/))) {
       const key = m[1] + m[2], next = follows(lastNo, +m[1], m[2]), cap = pendingCap, sp = m[3] || (m[4] && m[5]) || !m[6];
       const row = (T || tbl) && !(next && (!tbl || cap || m[4] || !art || !art.caption || /。$/.test(l)));          // 表の1列目にある条番号。次の番号で、見出しがあるか文になっているときだけ条とみなす
-      if (!row && !JOSHI.test(m[6]) && (m[3] || !m[6] || !(key in seen) && !/^(?:第|各|ただし書|見出し|中|前段|後段|本文)/.test(m[6])) && (m[4] ? next || (m[3] && !cap) : m[3] && m[6] ? true : next || cap)) {
+      // 番号の後に空きがあり、次の番号で、前が文の終わりか見出しなら、「かまど」「はり」で始まる本文
+      const word = m[3] && next && /^[かはがでとへも]/.test(m[6]) && (cap || /(?:。|削除)$/.test(lines[li - 1] || ''));
+      if (!row && (word || !JOSHI.test(m[6])) && (m[3] || !m[6] || !(key in seen) && !/^(?:第|各|ただし書|見出し|中|前段|後段|本文)/.test(m[6])) && (m[4] ? next || (m[3] && !cap) : m[3] && m[6] ? true : next || cap)) {
         if (m[4] && (cap || !sp && !next)) openArt(key, cap, m[4] + m[6]); else openArt(key, m[4] ? m[4].slice(1, -1) : cap, m[6]);
         return;
       }
+    }
+    // 古い法律は項を「②」と書く。項の中で「①」が出ていないのに次の項の番号なら、号ではなく項
+    if (para && !para.lines && (m = l.match(/^([①-⑳]) *(.*)$/))) {
+      const k = m[1].charCodeAt(0) - 0x245f;
+      if (k === 1) para.one = true; else if (!para.one && k === (art ? art.paras.length : /^附則/.test(zone) ? para.n : 0) + 1) l = k + ' ' + m[2];
+    }
+    // 表の中や備考の番号は号・項にしない。項の番号は1に戻らないので、戻った番号とその続きは表のもの
+    // shortcut: 数え直しの続きが次の項・号の番号と重なり、「表」の字がない文なら本物とみなす。外れる例が出たら、表の行（タブ）を見る
+    if (art && para && /^備考(?: |$)/.test(l)) para.table = true;          // 「次の表」と書かない表もある
+    if (art && para && /^備考 .*次の各号/.test(l)) para.list = 1;                  // 備考の中の (1)(2)… は、その表のもの
+    if (art && para && (T || tbl || para.table)) {
+      let inner = false;
+      if ((m = l.match(/^(\d+) +/))) {
+        const n = +m[1];
+        if (n === 1 ? art.paras.length > 1 || para.text : para.sub && n === para.sub + 1 && !(n === art.paras.length + 1 && /。$/.test(l) && !/表/.test(l))) { para.sub = n; inner = true; }
+      } else if ((m = l.match(new RegExp('^(' + KN + ') +')))) {
+        const n = +arabic(m[1]), last = item ? parseInt(item.n, 10) : 0;
+        if (n === 1 && last || para.note && n === para.note + 1 && !(n === last + 1 && /。$/.test(l) && !/表/.test(l))) { para.note = n; inner = true; }
+        else if (!last && TABLE.test(para.text)) inner = !/各号|次に掲げる|次のとおり|次による/.test((noParen(para.text).match(/^.*。/) || [''])[0]);          // 号の予告がないのに「次の表」の後に出る「一」。表の欄は文にならないので、最後の文までが予告
+      } else if ((m = l.match(/^[（(](\d+)[）)]/))) {
+        if (+m[1] === para.list) { para.list++; inner = true; } else inner = !!para.sub && !(item && +m[1] === parseInt(item.n, 10) + 1);
+      }
+      if (inner) { if (!tbl) cat(item || para, l); return; }
+      if (m) { if (/^\d/.test(m[0])) para.sub = 0; else if (/^[（(]/.test(m[0])) para.list = 0; else para.note = 0; }          // 本物の号・項が来たら、数え直しは終わり
     }
     if (tbl && !(art && (m = l.match(/^(\d+) +/)) && +m[1] === art.paras.length + 1)) return; tbl = false;
     if (pendingCap) { if (para && (art || para.lines)) cat(item || para, '（' + pendingCap + '）'); pendingCap = ''; }
@@ -146,6 +182,8 @@ function parseDoc(d) {
   return { id: d.id, title: norm(d.title).trim(), prev: d.prev, check: d.check !== false, arts: arts, units: use, zones: use.filter(function (u) { return u.para.lines; }).map(function (u) { return u.at; }), fu: fu, lines: lines, warns: warns, mid: units.filter(function (u) { const n = fuNo(u.at); return n > 1 && n < fu; }), bare: lines.filter(function (l) { return /^第\d+ +\S/.test(l); }).length > 1,
     index: arts.reduce(function (o, a, i) { o[a.key] = i; return o; }, {}) };
 }
+/** かっこ書き（入れ子も）を除く */
+function noParen(t) { let v; do { v = t; t = t.replace(/（[^（）]*）/g, ''); } while (t !== v); return t; }
 function paraText(p) { return p.text + p.items.map(function (i) { return i.text; }).join(''); }
 function aName(k) { return '第' + k.replace(/^(\d+)/, '$1条'); }
 function gName(n) { return '第' + String(n).replace(/^(\d+)/, '$1号'); }
@@ -494,7 +532,7 @@ function checkTypos(d, byId, add) {
   const named = function (T) { return T.defs.map(function (x) { return x.term; }).concat((T.units.map(function (u) { return paraText(u.para); }).join('\n').match(/「[^「」]+」とは、/g) || []).map(function (x) { return x.slice(1, -4); })); };
   const terms = uniq([].concat.apply(named(d), near.map(named)).filter(function (t) { return t.length >= 6 && new RegExp('^' + KJ + '+$').test(t); })), seen = {};
   if (terms.length) units.forEach(function (u, i) { (all[i].match(new RegExp(KJ + '{7,}', 'g')) || []).forEach(function (w) {
-    terms.forEach(function (t) { const n = w.length - t.length; if (n < 1 || n > 3 || terms.indexOf(w) >= 0 || whole.indexOf('「' + w + '」という') >= 0 || whole.indexOf('「' + w + '」とは') >= 0 || w.indexOf(t) >= 0 || seen[u.at + w]) return; let k = 0; while (w[k] === t[k]) k++; if (k > 1 && k < t.length - 1 && w.slice(k + n) === t.slice(k) && count(t) > 2 && count(w) < 3) { seen[u.at + w] = 1; add('要確認', u.at, '定義', '「' + w + '」', '定義されているのは「' + t + '」です。「' + w.substr(k, n) + '」が入っています。別の物でなければ、そろえてください', t); } });
+    terms.forEach(function (t) { const n = w.length - t.length; if (n < 1 || n > 3 || terms.indexOf(w) >= 0 || w.indexOf(t) >= 0 || seen[u.at + w]) return; let k = 0; while (w[k] === t[k]) k++; if (k > 1 && k < t.length - 1 && w.slice(k + n) === t.slice(k) && count(t) > 2 && count(w) < 3 && whole.indexOf('「' + w + '」という') < 0 && whole.indexOf('「' + w + '」とは') < 0) { seen[u.at + w] = 1; add('要確認', u.at, '定義', '「' + w + '」', '定義されているのは「' + t + '」です。「' + w.substr(k, n) + '」が入っています。別の物でなければ、そろえてください', t); } });
   }); });
   // 表記のゆれ：少ない方を知らせる
   const alone = function (w) { return new RegExp((/^[一-龠]/.test(w) ? '(?<![一-龠])' : '') + w, 'g'); };          // 「補助事業計画の変更」の中の「事業計画の変更」は数えない
