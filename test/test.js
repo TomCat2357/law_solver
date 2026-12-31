@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({});
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -787,6 +787,22 @@ test('見本（金額）の指摘と矛盾', function () {
   assert.deepStrictEqual(Array.from(S.nums, function (x) { return X.verifyNum(x, r.docs, {}); }), Array.from(S.nums, function () { return 'OK'; }));
   assert.deepStrictEqual(Array.from(N.jobs).filter(function (j) { return !j.ok && X.probe(j.f, N.units); }).map(function (j) { return j.kind + ' ' + j.ids; }),
     ['額の逆転 N1 と N2', '上限を超える N2 と N4', '上限を超える N3 と N4', '区分の空白 N1 と N2 と N3', '基準の食い違い N5 と N6']);
+});
+test('矛盾の結果から、もとの条文をたどれる', function () {
+  // 結果のもとになる検査は、IDに出る規定をすべて持っている
+  const S1 = X.SAMPLE, S2 = X.SAMPLE2;
+  Array.from(X.buildModel(S1.rules, S1.prem).jobs).concat(Array.from(X.buildNumModel(S2.nums, S2.nprem || []).jobs)).forEach(function (j) {
+    if (j.ids !== '前提') assert.deepStrictEqual(Array.from(j.rules, function (x) { return x.r.ID; }), j.ids.split(/ と | ← |,/), j.kind + ' ' + j.ids);
+  });
+  assert.deepStrictEqual(Array.from(X.buildModel([rule({ 終了: '' })], []).jobs).filter(function (j) { return j.fixed; }).map(function (j) { return j.rules.length; }), [1]);
+  [S1, S2].forEach(function (s) { const D = X.totsugo(s.docs).docs; (s.rules || []).concat(s.nums || []).forEach(function (r) { const o = X.sourceOf(r, D); assert.ok(o && o.to > o.from, r.ID); }); });
+  const D = run(doc('（額）\n第１条　補助額は、次のとおりとする。\n(1)　設置費が ５万円以下（税込み）のとき\n(2)　い\n２　前項の額は、３万円を上限とする。\n第２条　う。\n別表（第１条関係）\n種別　上限\n住宅　２万円')).docs;
+  const hit = function (at, raw) { const o = X.sourceOf(nrow({ 箇所: at, 原文: raw }), D); return o && [o.caption, o.text.slice(o.from, o.to), o.text.split('\n').length]; };
+  assert.deepStrictEqual(plain(hit('第1条第1項第1号', '（１）　設置費が５万円以下（税込み）のとき')), ['額', '設置費が 5万円以下（税込み）のとき', 4]);          // 条の全体を出し、原文の所を示す
+  assert.deepStrictEqual(plain(hit('第1条第2項', '前項の額は、３万円を上限とする。')), ['額', '前項の額は、3万円を上限とする。', 4]);
+  assert.strictEqual(hit('別表', '住宅　２万円')[1], '住宅 2万円');
+  assert.strictEqual(hit('第1条第2項', '別の文である。')[1], '');          // 見つからなくても、条文は出す
+  assert.strictEqual(hit('第9条', 'う。'), null); assert.strictEqual(X.sourceOf(nrow({ 文書: 'なし' }), D), null);
 });
 console.log('e-Govからの取込み');
 { // 短い名前を、この中だけで使う
