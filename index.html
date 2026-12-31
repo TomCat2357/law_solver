@@ -49,7 +49,7 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--blue)}
 .ex{margin-top:4px;padding:6px 10px;background:var(--desk);max-width:60em;font-variant-numeric:tabular-nums}
 </style></head>
 <body>
-<header><h1>例規チェック</h1><input id="name" placeholder="作業の名前" aria-label="作業の名前"><button type="button" class="btn" id="save">保存</button><span id="dirty" class="sub" role="status"></span><button type="button" class="btn quiet" id="new">新しく始める</button><select id="open" aria-label="保存した作業を開く"></select><div class="z3"></div></header>
+<header><h1>例規チェック</h1><input id="name" placeholder="作業の名前" aria-label="作業の名前"><button type="button" class="btn" id="save">保存</button><span id="dirty" class="sub" role="status"></span><button type="button" class="btn quiet" id="new">新しく始める</button><select id="open" aria-label="保存した作業を開く"></select><select id="back" aria-label="前の段階に戻る"></select><button type="button" class="btn quiet" id="drop" hidden>この作業を消す</button><div class="z3"></div></header>
 <main><nav aria-label="作業の順番"></nav><div><div id="msg" class="msg" role="status"></div><section id="view"></section></div></main>
 <script>
 "use strict";
@@ -1759,9 +1759,92 @@ function egovNote(d) {
   return '出典：e-Gov法令検索（' + [s.num, '版の施行日 ' + s.date, s.url, '取得日 ' + s.got].join('、') + '）。ふりがな・目次・改正附則・画像を除いて文章にしています（番号のない項には番号を補っています）。' + (s.mk !== mark(d.text) ? '取込み後に変更あり。' : !s.n || !s.n[0] ? '' : (function (x) { return x.length ? '読み取った数が e-Gov と違います：' + x.join('、') + '。' : 'e-Gov と条・項・号の数が一致。'; })(egovDiff(s.n, d)));
 }
 
+// ───────── 保存と段階（画面に依存しない） ─────────
+const STEP_MAX = 50, STEP_CHARS = 5000000, OPENED = '開いたとき';
+const newRev = function () { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
+/** 変更の判定に使う形。保存先が決める id・rev・hid は比べない */
+const snapOf = function (w) { return JSON.stringify(Object.assign({}, w, { id: '', rev: '', hid: '' })); };
+const blank = function (w) { return !w.docs.some(function (d) { return d.text; }) && !w.rules.length && !w.nums.length; };
+const titleOf = function (w) { const d = w.docs.filter(function (x) { return x.check !== false; })[0]; return String(w.name || '').trim() || (d && d.title) || '無題'; };
+
+function newHist() { return { v: 1, steps: [], blobs: {} }; }
+function histRead(text) { const H = JSON.parse(text); if (!H || H.v !== 1 || !Array.isArray(H.steps) || !H.blobs) throw new Error('段階の記録の形が違います'); return H; }
+/** 同じ中身は1つだけ持つ。キーがぶつかったら、別のキーにする */
+function blobPut(H, s) { let k = mark(s) + '-' + s.length; while (k in H.blobs && H.blobs[k] !== s) k += '+'; H.blobs[k] = s; return k; }
+function stepGc(H) { const used = {}; H.steps.forEach(function (s) { s.use.forEach(function (k) { used[k] = 1; }); }); Object.keys(H.blobs).forEach(function (k) { if (!used[k]) delete H.blobs[k]; }); }
+/** いちばん古い段階を捨てる。最後の1つは残す */
+function stepDrop(H) { if (H.steps.length < 2) return false; H.steps.shift(); stepGc(H); return true; }
+/** いまの状態を段階に残す。記録が変わったら true */
+function stepAdd(H, state, label, now) {
+  const ref = {}, use = [], put = function (v) { const k = blobPut(H, JSON.stringify(v)); use.push(k); return k; };
+  Object.keys(state).forEach(function (k) {
+    if (k === 'id' || k === 'rev' || k === 'hid' || state[k] === undefined) return;
+    ref[k] = put(k === 'docs' ? state.docs.map(function (d) { return typeof d.text === 'string' ? Object.assign({}, d, { text: put(d.text) }) : d; }) : state[k]);
+  });
+  const last = H.steps[H.steps.length - 1];
+  if (last && JSON.stringify(last.ref) === JSON.stringify(ref)) {      // 中身が同じなら、「作業中」や「…前」より、したことの見出しを残す
+    const better = label !== '作業中' && label !== '戻す前' && label !== OPENED && (last.label === '作業中' || last.label === OPENED || /前$/.test(last.label) && !/前$/.test(label));
+    if (better) last.label = label; return better;
+  }
+  const near = last && last.label === label && label !== '戻す前' && label !== OPENED && now - last.at < 120000;      // この2つは、まとめると戻り先を失う
+  if (near && /前$/.test(label)) { stepGc(H); return false; }
+  if (near) H.steps.pop();
+  H.steps.push({ at: now, label: label, sum: [state.docs.length, state.rules.length + state.nums.length, Object.keys(state.ans).length], ref: ref, use: use });
+  stepGc(H);
+  while (H.steps.length > STEP_MAX || H.steps.length > 1 && JSON.stringify(H).length > STEP_CHARS) stepDrop(H);
+  return true;
+}
+function stepGet(H, i) {
+  const o = {}, ref = H.steps[i].ref; Object.keys(ref).forEach(function (k) { o[k] = JSON.parse(H.blobs[ref[k]]); });
+  (o.docs || []).forEach(function (d) { if (typeof d.text === 'string') d.text = JSON.parse(H.blobs[d.text]); });
+  return o;
+}
+/** 中身をその場で入れ替える。書込み中の id・rev がそのまま届くように、作業のオブジェクトは変えない */
+function rewind(who, state) { const own = { id: who.id, rev: who.rev, hid: who.hid }; Object.keys(who).forEach(function (k) { delete who[k]; }); Object.assign(who, state, own); }
+
+/** 順番に1つずつ実行する。実行中に頼まれたら、終わってから1回だけやり直す */
+function queue(fn) {
+  let run = null, again = false;
+  const go = function () {
+    if (run) { again = true; return run; }
+    return run = (async function () { try { do { again = false; await Promise.resolve(); await fn(); } while (again); } finally { run = null; } })();
+  };
+  go.idle = function () { return run ? run.catch(function () { }) : Promise.resolve(); };
+  return go;
+}
+/** 書くものがあるか。m は作業ごとの控え（kept: 保存した中身、hn: 段階の記録が未保存） */
+function needs(who, m) { return (!!who.id || !blank(who)) && snapOf(who) !== m.kept || !!who.id && m.hn && !m.herr; }
+/** 作業を書き、増えていれば段階の記録も書く。who だけを書き換えるので、途中で別の作業に切り替わっても混ざらない */
+async function writeWork(who, m, store, force) {
+  if (!force && !needs(who, m)) return null;
+  const res = { listed: false };
+  const put = async function () {
+    const was = snapOf(who), title = titleOf(who), rev = m.rev || (m.rev = newRev());      // 返事が届かなかったやり直しは、同じ rev で送る
+    const id = await store.save(who.id, title, JSON.stringify(Object.assign({}, who, { rev: rev })), rev, who.rev || '');
+    if (!id) return false;
+    res.listed = res.listed || id !== who.id || title !== m.title; who.id = id; who.rev = rev; m.rev = ''; m.kept = was; m.title = title; return true;
+  };
+  if (!(await put())) {      // 別の画面が先に保存していた。上書きせず、別の作業にする
+    who.id = who.rev = who.hid = ''; m.rev = ''; who.name = titleOf(who) + '（控え）'; m.copied = who.name; m.hn = m.H.steps.length > 0;
+    await put();
+  }
+  if (m.hn) {
+    const had = who.hid || ''; m.herr = '';
+    for (;;) {
+      m.hn = false;
+      try {
+        let text = JSON.stringify(m.H); while (store.fits && !store.fits(text) && stepDrop(m.H)) text = JSON.stringify(m.H);
+        who.hid = await store.saveSteps(had, titleOf(who), text); break;
+      } catch (e) { m.hn = true; if (store.full && store.full(e) && stepDrop(m.H)) continue; m.herr = e.message || String(e); break; }
+    }
+    if ((who.hid || '') !== had) { m.kept = ''; await put(); }      // 記録の id を、作業の側にも書く
+  }
+  return res;
+}
+
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-31f';
+const VERSION = '2026-12-31g';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -1783,14 +1866,14 @@ function restore(j, id) {
   if (!j || typeof j !== 'object' || !Array.isArray(j.docs)) throw new Error('このファイルは、例規チェックの作業として読めません。');
   const o = Object.assign(fresh(), j, { id: id }); ['rules', 'prem', 'nums', 'nprem', 'notes'].forEach(function (k) { if (!Array.isArray(o[k])) o[k] = []; }); ['ans', 'human', 'hmk', 'pasted', 'done'].forEach(function (k) { if (!o[k] || typeof o[k] !== 'object') o[k] = {}; }); return o;
 }
-function fresh() { return { v: 1, id: '', name: '', docs: [], rules: [], prem: [], nums: [], nprem: [], notes: [], ans: {}, human: {}, hmk: {}, pasted: {}, done: {} }; }
+function fresh() { return { v: 1, id: '', rev: '', hid: '', name: '', docs: [], rules: [], prem: [], nums: [], nprem: [], notes: [], ans: {}, human: {}, hmk: {}, pasted: {}, done: {} }; }
 const TABS = ['条文', '指摘', 'AI確認', '条件表', '矛盾検査', '一括出力'];
 
 /** 描き直しても、キーボードの位置を失わないようにする */
 const spots = function () { return [].slice.call(document.querySelectorAll('nav button, #view button, #view input, #view select, #view textarea, #view summary')); };
 function draw() {
   const now = document.activeElement, spot = spots().indexOf(now);
-  $('#name').value = S.name; showDirty();
+  $('#name').value = S.name; showDirty(); stepList();
   const view = VIEWS[tab]();                                                                // 先に作り、失敗したら元の画面を残す
   const qs = A ? A.Q : [], cnt = {
     条文: S.docs.length || '', 指摘: A ? A.res.findings.length : '', AI確認: A ? qs.filter(function (q) { return S.ans[q.key]; }).length + '/' + qs.length : '',
@@ -1807,7 +1890,7 @@ function go(t) {
   const t2 = $('#view h2'); if (inView && t2) { t2.tabIndex = -1; t2.focus({ preventScroll: true }); }
 }
 function say(t, bad) { const m = $('#msg'); m.textContent = t || ''; m.className = 'msg' + (bad ? ' bad' : ''); m.setAttribute('role', bad ? 'alert' : 'status'); }
-const guard = function (fn) { return function (ev) { const b = ev && ev.currentTarget; if (b) b.disabled = true; say(''); return Promise.resolve().then(function () { return fn(ev); }).catch(function (e) { say(e.message || String(e), true); }).then(function () { if (b && b.isConnected) b.disabled = false; }); }; };
+const guard = function (fn) { return function (ev) { const b = ev && ev.currentTarget; if (b) b.disabled = true; say(''); return Promise.resolve().then(function () { return fn(ev); }).catch(function (e) { say(e.message || String(e), true); }).then(function () { if (b && b.isConnected) b.disabled = false; later(); }); }; };
 const btn = function (label, fn, cls) { return h('button', { type: 'button', cls: 'btn ' + (cls || 'quiet'), onclick: guard(fn) }, label); };
 const empty = function (t, to) { return h('div', { cls: 'row' }, h('span', { cls: 'sub' }, t), to ? btn(to + 'を開く', function () { go(to); }) : null); };
 
@@ -1827,12 +1910,7 @@ function touched() { A = null; V = null; }
 /** 矛盾検査の結果のうち、条文についてのもの／条件表の書き方についてのもの */
 const faults = function () { return V.rows.filter(function (r) { return r.level !== '表の直し'; }); }, tableRows = function () { return V.rows.filter(function (r) { return r.level === '表の直し'; }); };
 const todo = function () { return aiTodo(A.Q, S.ans, S.human, S.hmk); };
-/** 保存していない変更があるか */
-let kept = '';
-const snap = function () { return JSON.stringify(Object.assign({}, S, { id: '' })); };
-const dirty = function () { return snap() !== kept; };
-const leave = function (what) { return !dirty() || confirm('保存していない変更があります。' + what + 'と消えます。続けますか。'); };
-function showDirty() { $('#dirty').textContent = dirty() ? '未保存の変更あり' : ''; }
+async function trySample(x) { const w = Object.assign(fresh(), JSON.parse(JSON.stringify(x))); if (!(await leaveWork('見本を開く'))) return; adopt(w); draw(); }
 
 const VIEWS = {
   条文: function () {
@@ -1850,12 +1928,12 @@ const VIEWS = {
           h('label', { cls: 'f' }, '旧版', prev),
           h('label', { cls: 'f' }, 'この文書を', h('select', { onchange: function (e) { d.check = e.target.value === '1'; touched(); } }, ['点検する', '参照だけ'].map(function (t, k) { const o = h('option', { value: k ? '0' : '1' }, t); if ((d.check !== false) === !k) o.selected = true; return o; })))),
         h('label', { cls: 'f', style: 'margin-top:8px' }, '本文（' + (d.text ? d.text.length.toLocaleString() + '字' : '未入力') + '）', h('textarea', { cls: 'law', rows: d.text ? 5 : 3, value: d.text, placeholder: '第１条　この要綱は…（条・項・号の番号も文字で貼り付ける）', oninput: function (e) { set('text')(e); clearTimeout(tm); tm = setTimeout(look, 300); } })), read, src,
-        h('div', { cls: 'row' }, GAS ? [url, btn('読み込む', function () { return call('importDoc', url.value.trim()).then(function (r) { d.text = r.text; delete d.src; if (!d.title) d.title = r.title; touched(); draw(); if (r.note) say(r.note, true); }); })] : null,
-          btn('この文書を外す', function () { if (d.text && !confirm('「' + (d.id || d.title || 'この文書') + '」を本文ごと外します。元に戻せません。')) return; S.docs.splice(i, 1); touched(); draw(); })));
+        h('div', { cls: 'row' }, GAS ? [url, btn('読み込む', function () { return call('importDoc', url.value.trim()).then(function (r) { if (S.docs.indexOf(d) < 0) throw new Error('作業が切り替わったので、読込みをやめました。'); record('ドキュメントを読み込む前'); d.text = r.text; delete d.src; if (!d.title) d.title = r.title; touched(); draw(); if (r.note) say(r.note, true); }); })] : null,
+          btn('この文書を外す', function () { if (d.text && !confirm('「' + (d.id || d.title || 'この文書') + '」を本文ごと外します。外す前の状態は「前の段階に戻る」に残ります。')) return; record('文書を外す前'); S.docs.splice(i, 1); touched(); draw(); })));
     });
     return [h('h2', {}, '条文を入れる'), h('p', { cls: 'lead' }, '点検する文書と、そこから引用している条例・規則を入れます。引用先は「参照だけ」にします。改正のときは旧版も入れて「旧版」で選ぶと、条ずれによる引用の直し忘れも調べます。'), list,
-      h('div', { cls: 'row' }, btn('文書を足す', function () { S.docs.push({ id: '', title: '', text: '', prev: '', check: true }); draw(); }), S.docs.length ? null : [btn('見本で試す（期間）', function () { S = Object.assign(fresh(), JSON.parse(JSON.stringify(SAMPLE))); touched(); draw(); }), btn('見本で試す（金額）', function () { S = Object.assign(fresh(), JSON.parse(JSON.stringify(SAMPLE2))); touched(); draw(); })],
-        S.docs.length ? btn('チェックする', function () { analyze(); go('指摘'); }, 'main') : null), egovForm()];
+      h('div', { cls: 'row' }, btn('文書を足す', function () { S.docs.push({ id: '', title: '', text: '', prev: '', check: true }); draw(); }), S.docs.length ? null : [btn('見本で試す（期間）', function () { return trySample(SAMPLE); }), btn('見本で試す（金額）', function () { return trySample(SAMPLE2); })],
+        S.docs.length ? btn('チェックする', function () { analyze(); record('条文を点検した'); go('指摘'); }, 'main') : null), egovForm()];
   },
   指摘: function () {
     if (!S.docs.length) return [h('h2', {}, '指摘'), empty('まだ条文がありません。', '条文')]; need();
@@ -1884,8 +1962,8 @@ const VIEWS = {
       const ta = h('textarea', { rows: 3, value: S.pasted[i] || '', placeholder: 'Geminiの回答をここに貼る', 'aria-label': 'Geminiの回答 ' + (i + 1), oninput: function (e) { S.pasted[i] = e.target.value; } });
       return h('div', { cls: 'doc' }, h('b', {}, (i + 1) + '. ' + ({ 確認票: '選択式の質問に答えてもらう', 条件化: '期間の規定を式にしてもらう', 数値化: '金額・基準値を式にしてもらう' })[p.kind]), h('span', { cls: 'sub' }, '　' + p.text.length.toLocaleString() + '字' + (waiting(p) ? '' : '　済み')),
         h('div', { cls: 'row' }, btn('渡す文をコピー', function () { return copy(p.text).then(function () { say('コピーしました。Geminiに貼り、回答を下の欄に貼ってください。'); }); }),
-          env.gemini ? btn('Geminiに送る', function () { return call('askGemini', p.text).then(function (t) { S.pasted[i] = t; ta.value = t; const m = take(t, p); draw(); say(m); }); }) : null,
-          btn('取り込む', function () { S.pasted[i] = ta.value; const m = take(ta.value, p); draw(); say(m); }, 'main')), ta, h('details', {}, h('summary', {}, '渡す文を見る'), h('blockquote', {}, p.text.slice(0, 3000) + (p.text.length > 3000 ? '…' : ''))));
+          env.gemini ? btn('Geminiに送る', function () { const who = S; return call('askGemini', p.text).then(function (t) { if (S !== who) throw new Error('別の作業に切り替わったので、取り込みませんでした。'); S.pasted[i] = t; ta.value = t; const m = takeStep(t, p); draw(); say(m); }); }) : null,
+          btn('取り込む', function () { S.pasted[i] = ta.value; const m = takeStep(ta.value, p); draw(); say(m); }, 'main')), ta, h('details', {}, h('summary', {}, '渡す文を見る'), h('blockquote', {}, p.text.slice(0, 3000) + (p.text.length > 3000 ? '…' : ''))));
     });
     const left = A.P.filter(waiting), nq = A.Q.filter(unanswered).length, nt = left.filter(function (p) { return p.at; }).length, b = left.length ? batch() : null;
     const big = h('textarea', { rows: 6, value: S.pasted.all || '', placeholder: 'Geminiの回答をここに貼る（いくつ続けて貼ってもかまいません）', 'aria-label': 'Geminiの回答（まとめて）', oninput: function (e) { S.pasted.all = e.target.value; } });
@@ -1897,7 +1975,7 @@ const VIEWS = {
       h('div', { cls: 'row' }, btn('渡す文をファイルに保存する', function () { download('Geminiに渡す_' + fileName() + '.txt', batch().text); say('保存しました。Geminiに添付してください。ファイルができないときは「渡す文をコピー」を使ってください。'); }, env.gemini ? '' : 'main'),
         btn('渡す文をコピー', function () { return copy(batch().text).then(function () { say('コピーしました。Geminiに貼ってください。長くて貼れないときは、ファイルで渡してください。'); }); }), h('label', { cls: 'sub' }, '1回に渡す量 ', lot)),
       h('p', { cls: 'sub' }, 'Geminiが一度に読める量は、プランで違います。条文を読めていない回答や、根拠が原文にない回答が多いときは「約3万字ずつ」にしてください。')],
-      big, h('div', { cls: 'row' }, btn('取り込む', function () { S.pasted.all = big.value; const m = take(big.value); S.pasted.all = ''; draw(); say(m); }, 'main'))];
+      big, h('div', { cls: 'row' }, btn('取り込む', function () { S.pasted.all = big.value; const m = takeStep(big.value); draw(); say(m); }, 'main'))];
     const T = todo(), why = {}; T.forEach(function (x) { why[x.q.key] = x.why; });
     const card = function (q) {
       const a = S.ans[q.key], w = why[q.key], k = /^要再/.test(w || ''), by = a && !unanswered(q) && !w;
@@ -1922,7 +2000,7 @@ const VIEWS = {
       const sel = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, ['義務', '努力義務', '権限', '禁止'].map(function (o) { const x = h('option', {}, o); if (r.区分 === o) x.selected = true; return x; }));
       box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('主体'), inp('行為'), inp('対象'), inp('覆う規定', '', '例：R2,R3'), inp('開始', '', '縦覧満了日+1'), inp('終了', '', '完了告示日'), inp('条件', 'span2', '事後調査あり かつ 廃止 でない')),
         h('label', { cls: 'f', style: 'margin-top:6px' }, '原文', h('textarea', { cls: 'law', rows: 2, value: r.原文 || '', oninput: function (e) { edit('原文', e.target.value); } })), st,
-        h('div', { cls: 'row' }, ok, btn('この行を消す', function () { S.rules.splice(i, 1); V = null; draw(); })));
+        h('div', { cls: 'row' }, ok, btn('この行を消す', function () { record('行を消す前'); S.rules.splice(i, 1); V = null; draw(); })));
       chk(); return box;
     });
     const C = consts(S.nprem), ncards = S.nums.map(function (r, i) {
@@ -1933,14 +2011,14 @@ const VIEWS = {
       const sel = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, NKUBUN.map(function (o) { const x = h('option', {}, o); if (r.区分 === o) x.selected = true; return x; }));
       box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('項目', '', '補助額'), inp('単位', '', '円'), inp('条件', 'span2', '設置費 > 50000 かつ 設置費 <= 100000'), inp('式', 'span2', '小さい方(設置費 * 1/2, 40000)')),
         h('label', { cls: 'f', style: 'margin-top:6px' }, '原文', h('textarea', { cls: 'law', rows: 2, value: r.原文 || '', oninput: function (e) { edit('原文', e.target.value); } })), st,
-        h('div', { cls: 'row' }, ok, btn('この行を消す', function () { S.nums.splice(i, 1); V = null; draw(); })));
+        h('div', { cls: 'row' }, ok, btn('この行を消す', function () { record('行を消す前'); S.nums.splice(i, 1); V = null; draw(); })));
       chk(); return box;
     });
-    const premBox = function (L) { return L.map(function (p, i) { return h('div', { cls: 'row' }, h('input', { value: p.式, 'aria-label': '前提 ' + (i + 1), style: 'flex:1 1 320px', oninput: function (e) { p.式 = e.target.value; V = null; } }), h('span', { cls: 'sub' }, p.説明 || ''), btn('消す', function () { L.splice(i, 1); V = null; draw(); })); }).concat([h('div', { cls: 'row' }, btn('前提を足す', function () { L.push({ 式: '', 説明: '' }); draw(); }))]); };
+    const premBox = function (L) { return L.map(function (p, i) { return h('div', { cls: 'row' }, h('input', { value: p.式, 'aria-label': '前提 ' + (i + 1), style: 'flex:1 1 320px', oninput: function (e) { p.式 = e.target.value; V = null; } }), h('span', { cls: 'sub' }, p.説明 || ''), btn('消す', function () { record('行を消す前'); L.splice(i, 1); V = null; draw(); })); }).concat([h('div', { cls: 'row' }, btn('前提を足す', function () { L.push({ 式: '', 説明: '' }); draw(); }))]); };
     return [h('h2', {}, '条件表'), h('p', { cls: 'lead' }, 'ここが間違っていると、検査結果も間違います。AIの下書きを原文と見比べて直してください。'),
       S.rules.length + S.nums.length ? h('div', { cls: 'row' }, btn('矛盾を検査する', function () { return inspect().then(function () { go('矛盾検査'); }); }, 'main')) : empty('まだ行がありません。AI確認で下書きを取り込むか、行を足してください。', 'AI確認'),
       off.length ? h('p', { style: 'color:var(--red);font-weight:700' }, (S.rules.length + S.nums.length) + '行のうち' + off.length + '行（' + off.slice(0, 10).join('、') + (off.length > 10 ? 'など' : '') + '）は、式か原文に直すところがあり、矛盾検査に使いません。赤い印の行を直してください。') : null,
-      S.notes.length ? [h('h3', {}, 'AIの注 ' + S.notes.length + '件'), h('p', { cls: 'sub' }, '式に書けなかった条件や、読み方の説明です。検査には使いません。矛盾検査の結果を読むときの参考にしてください。'), h('details', {}, h('summary', {}, '注を見る'), S.notes.map(function (t, i) { return h('div', { cls: 'row' }, h('span', { style: 'flex:1 1 320px' }, t), btn('消す', function () { S.notes.splice(i, 1); draw(); })); }))] : null,
+      S.notes.length ? [h('h3', {}, 'AIの注 ' + S.notes.length + '件'), h('p', { cls: 'sub' }, '式に書けなかった条件や、読み方の説明です。検査には使いません。矛盾検査の結果を読むときの参考にしてください。'), h('details', {}, h('summary', {}, '注を見る'), S.notes.map(function (t, i) { return h('div', { cls: 'row' }, h('span', { style: 'flex:1 1 320px' }, t), btn('消す', function () { record('行を消す前'); S.notes.splice(i, 1); draw(); })); }))] : null,
       h('h3', {}, '期間の規定'), cards, h('div', { cls: 'row' }, btn('期間の行を足す', function () { S.rules.push({ ID: 'R' + (S.rules.length + 1), 文書: '', 箇所: '', 主体: '', 行為: '', 対象: '', 区分: '義務', 条件: '', 開始: '', 終了: '', 覆う規定: '', 原文: '' }); draw(); })),
       h('h3', {}, '期間の前提'), h('p', { cls: 'sub' }, '日の前後関係と、日が来ない場合を書きます。例：縦覧満了日 = 公告日+29　／　廃止 ならば 発生(完了告示日) でない'), premBox(S.prem),
       h('h3', {}, '金額・基準値の規定'), h('p', { cls: 'sub' }, '算定（額の計算方法）、上限、下限、基準（対象になる範囲）に分けます。文書が違っても、同じものは同じ「項目」の名前にすると比べられます。'), ncards, h('div', { cls: 'row' }, btn('金額・基準値の行を足す', function () { S.nums.push({ ID: 'N' + (S.nums.length + 1), 文書: '', 箇所: '', 項目: '', 単位: '円', 区分: '算定', 条件: '', 式: '', 原文: '' }); draw(); })),
@@ -1981,10 +2059,10 @@ const fileName = function () { return (S.name || '結果').replace(/[\\/:*?"<>|\
 /** 残りを順に送る。途中で止まっても、取り込んだ分は残る */
 async function sendAll() {
   if (SENDING) throw new Error('いま送っています。終わるまでお待ちください。'); SENDING = true;
-  const a = A, L = A.P.filter(waiting); let i = 0;
-  try { for (; i < L.length; i++) { say('Geminiに送っています… ' + (i + 1) + ' / ' + L.length); const t = await call('askGemini', L[i].text); if (A !== a) throw new Error('条文が変わりました'); take(t, L[i]); } }
-  catch (e) { if (tab === 'AI確認') draw(); throw new Error(i + '回分を取り込み、' + (i + 1) + '回目で止まりました（' + e.message + '）。もう一度押すと、残りから続けます。'); } finally { SENDING = false; }
-  draw(); const n = A.Q.filter(unanswered).length; say(L.length + '回分を取り込みました。' + (n ? '根拠を確かめられなかった質問が' + n + '問あります。' : '') + '条件表の下書きは、原文と見比べて確認してください。');
+  const a = A, who = S, L = A.P.filter(waiting); let i = 0; record('AIの回答を取り込む前');
+  try { for (; i < L.length; i++) { say('Geminiに送っています… ' + (i + 1) + ' / ' + L.length); const t = await call('askGemini', L[i].text); if (A !== a) throw new Error('条文が変わりました'); take(t, L[i]); later(); } }
+  catch (e) { if (i && S === who) record('AIの回答を取り込んだ'); if (tab === 'AI確認') draw(); throw new Error(i + '回分を取り込み、' + (i + 1) + '回目で止まりました（' + e.message + '）。もう一度押すと、残りから続けます。'); } finally { SENDING = false; }
+  if (S === who) record('AIの回答を取り込んだ'); draw(); const n = A.Q.filter(unanswered).length; say(L.length + '回分を取り込みました。' + (n ? '根拠を確かめられなかった質問が' + n + '問あります。' : '') + '条件表の下書きは、原文と見比べて確認してください。');
 }
 const OFF = {}, PARTS = function () { return ['読み取り', '指摘'].concat(tables().map(function (t) { return t.name; }).filter(function (k) { return k !== '指摘'; }), ['Z3に渡した式', '条文の本文']); };
 const stamp = function () { const d = new Date(), z = function (n) { return ('0' + n).slice(-2); }; return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + ' ' + z(d.getHours()) + ':' + z(d.getMinutes()); };
@@ -2000,6 +2078,8 @@ function download(name, t) { const u = URL.createObjectURL(new Blob([t], { type:
 function quote(t, word) { const i = word && word.length > 1 ? t.indexOf(word) : -1; return h('blockquote', { cls: 'law' }, i < 0 ? t : [t.slice(0, i), h('mark', {}, word), t.slice(i + word.length)]); }
 function table(head, rows, cls) { return h('div', { cls: cls || 'wide' }, h('table', {}, h('thead', {}, h('tr', {}, head.map(function (x) { return h('th', {}, x); }))), h('tbody', {}, rows.map(function (r) { return h('tr', {}, r.map(function (c) { return h('td', {}, c || ''); })); })))); }
 function copy(t) { return navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(t).catch(old) : Promise.resolve(old()); function old() { const a = h('textarea', { value: t }); document.body.append(a); a.select(); const ok = document.execCommand('copy'); a.remove(); if (!ok) throw new Error('コピーできませんでした。「渡す文を見る」から選んでコピーしてください。'); } }
+/** 1回分の取込み。前と後を段階に残す。まとめて貼る欄は、取り込めたら空にする */
+function takeStep(text, only) { record('AIの回答を取り込む前'); const m = take(text, only); if (!only) S.pasted.all = ''; record('AIの回答を取り込んだ'); return m; }
 /** 貼られた回答を取り込む。only は1つずつ渡したときの渡す文。なければ、残り全部への回答として扱う */
 function take(text, only) {
   if (!(text || '').trim()) throw new Error('回答の欄が空です。');
@@ -2030,7 +2110,7 @@ function z3Model(out, map) { const v = {}, re = /\((e\d+|b\d+) (?:\(- (\d+)\)|(\
 /** Z3 に聞く。先に判定だけ、例があるときだけ値も取り出す */
 async function askZ3(text, get) { const r = (await Z3.run(text)).trim(); if (r !== 'sat' && r !== 'unsat') return { r: null }; return { r: r, out: r === 'sat' && get ? await Z3.run(text + get) : '' }; }
 async function inspect() {
-  const docs = need().res.docs, X = tableFixes(docs, S.rules, S.nums, S.prem, S.nprem), M = X.M, N = X.N, use = X.use, rows = X.rows, smt = []; let diff = 0, n = 0, both = 0, zonly = 0, part = 0, broken = {};
+  const a = need(), docs = a.res.docs, X = tableFixes(docs, S.rules, S.nums, S.prem, S.nprem), M = X.M, N = X.N, use = X.use, rows = X.rows, smt = []; let diff = 0, n = 0, both = 0, zonly = 0, part = 0, broken = {};
   if (Z3.want && !Z3.on) { say('Z3を読み込んでいます…'); await Z3.load().then(function () { say(''); }).catch(function (e) { Z3.want = false; z3Bar('読み込めませんでした'); say('Z3を読み込めませんでした（' + e.message + '）。内蔵の判定器だけで調べました。', true); }); }
   for (const j of (use.length ? M.jobs : []).concat(N.jobs)) {
     if (broken[!!j.num]) continue; n++; if (j.fixed) { rows.push({ level: j.level, kind: j.kind, ids: j.ids, rules: j.rules, msg: j.msg, ex: '' }); continue; }
@@ -2053,7 +2133,9 @@ async function inspect() {
     if (/^(前提の点検|数値の前提)$/.test(j.kind) && r === 'unsat') broken[!!j.num] = true;
   }
   const O = ['誤り', '要確認', '表の直し']; rows.sort(function (a, b) { return O.indexOf(a.level) - O.indexOf(b.level); });
+  if (A !== a) throw new Error('検査の途中で条文か作業が変わったので、結果を出しませんでした。もう一度検査してください。');
   V = { rows: rows, checked: n, diff: diff, both: both, zonly: zonly, part: part, z3: Z3.on, skipped: X.unused, notes: M.notes.concat(N.notes), auto: M.auto, smt: smt, R: M.R };
+  record('矛盾を検査した');
 }
 /** 結果に関係する規定ごとに、もとの条文と、そこから読み取った条件や式を並べる */
 function sources(r) {
@@ -2187,7 +2269,7 @@ async function egovImport() {
   });
   if (made[1]) made[0].prev = made[1].id;
   if (ref2) msg.push('点検する文書があるので、「' + made[0].id + '」は「参照だけ」にしました。点検するときは切り替えてください。');
-  S.docs = S.docs.concat(made); touched(); draw();
+  S.docs = S.docs.concat(made); touched(); draw(); record('e-Govから取り込んだ');
   if (amends.length) msg.push('一部改正法の附則（' + amends.join('、') + '）は入れていません。');
   if (ref.rev && date) msg.push('URLが指す版ではなく、指定した日付の版を取り込みました。');
   if (same) msg.push('2つの日付は同じ版だったので、旧版は足していません。');
@@ -2195,20 +2277,138 @@ async function egovImport() {
 }
 
 // ───────── 保存と起動 ─────────
-const LS = 'reiki-check';
+const LS = 'reiki-check';      // 前の版の保存先。起動時に新しい保存先へ移す
+const gasStore = {
+  list: function () { return call('listProjects'); },
+  load: function (id) { return call('loadProject', id); },
+  save: function (id, name, json, rev, base) { return call('saveProject', id, name, json, rev, base); },
+  saveSteps: function (id, name, text) { return call('saveSteps', id, name, text); },
+  fits: function (text) { return new Blob([text]).size <= 10e6; }      // ドライブの setContent の上限
+};
+/** このブラウザーの IndexedDB。list は一覧用、body は本文と段階の記録。終わりまで確かめ、失敗は呼んだ側に返す */
+function tx(mode, fn) {
+  return new Promise(function (ok, ng) {
+    const r = indexedDB.open('reiki-work', 1);
+    r.onupgradeneeded = function () { r.result.createObjectStore('list', { keyPath: 'id' }); r.result.createObjectStore('body'); };
+    r.onerror = function () { ng(r.error); };
+    r.onsuccess = function () {
+      const db = r.result, out = {};
+      try {
+        const t = db.transaction(['list', 'body'], mode);
+        t.oncomplete = function () { db.close(); ok(out.v); }; t.onabort = function () { db.close(); ng(t.error || new Error('書込みが中断されました')); };
+        fn(t.objectStore('list'), t.objectStore('body'), out);
+      } catch (e) { db.close(); ng(e); }
+    };
+  });
+}
+const localStore = {
+  list: function () { return tx('readonly', function (L, B, out) { L.getAll().onsuccess = function (e) { out.v = e.target.result.sort(function (a, b) { return b.at - a.at; }); }; }); },
+  load: function (id) { return tx('readonly', function (L, B, out) { B.get(id).onsuccess = function (e) { out.v = e.target.result; }; }).then(function (t) { if (t === undefined) throw new Error('このブラウザーに、その作業がありません。'); return t; }); },
+  save: function (id, name, json, rev, base) {      // 2つのタブで上書きし合わないように、ドライブと同じ確認をする
+    return tx('readwrite', function (L, B, out) {
+      L.get(id).onsuccess = function (e) {
+        const m = e.target.result; if (m && m.rev !== base && m.rev !== rev) { out.v = ''; return; }
+        out.v = m ? id : newRev(); L.put({ id: out.v, name: name, at: Date.now(), rev: rev }); B.put(json, out.v);
+      };
+    });
+  },
+  saveSteps: function (id, name, text) { const key = id || 'h' + newRev(); return tx('readwrite', function (L, B, out) { B.put(text, key); out.v = key; }); },
+  drop: function (id, hid) { return tx('readwrite', function (L, B) { L.delete(id); B.delete(id); if (hid) B.delete(hid); }); },
+  full: function (e) { return !!e && e.name === 'QuotaExceededError'; }
+};
+const store = GAS ? gasStore : localStore;
+
+/** 作業ごとの控え。作業と一緒に持ち替えるので、前の作業の分が混ざらない */
+const META = new WeakMap(), meta = function (w) { return META.get(w); };
+let busy = false, forced = false, timer = 0;
+function adopt(who, H, kept) {
+  S = who; META.set(who, { H: H || newHist(), kept: kept === undefined ? snapOf(who) : kept, hn: false, open: false, title: titleOf(who), at: 0, rev: '', err: '', herr: '', copied: '', ls: false });
+  if (who.id && !blank(who)) { const m = meta(who); m.open = stepAdd(m.H, who, OPENED, Date.now()); }      // 書き出すのは、変更があってから
+  touched();
+}
+/** 保存していない変更があるか */
+const dirty = function () { return (!!S.id || !blank(S)) && snapOf(S) !== meta(S).kept; };
+const when = function (t) { const d = new Date(t), z = function (n) { return ('0' + n).slice(-2); }; return (d.toDateString() === new Date().toDateString() ? '' : (d.getMonth() + 1) + '/' + d.getDate() + ' ') + z(d.getHours()) + ':' + z(d.getMinutes()); };
+function showDirty() {
+  const m = meta(S), e = $('#dirty'), err = !busy && needs(S, m) && m.err;
+  e.textContent = busy ? '保存しています…' : err ? '保存できませんでした（' + err + '）' : dirty() ? '未保存の変更あり' : m.at ? '保存しました ' + when(m.at) + (m.herr ? '（段階の記録は保存できませんでした：' + m.herr + '）' : '') : '';
+  e.style.color = err || !busy && m.herr ? 'var(--red)' : '';
+  $('#drop').hidden = !!GAS || !S.id;
+}
+function stepList() {
+  const s = $('#back'), L = meta(S).H.steps; s.style.display = L.length ? '' : 'none';
+  s.replaceChildren.apply(s, [h('option', { value: '' }, '前の段階に戻る')].concat(L.map(function (x, i) { return h('option', { value: i }, when(x.at) + ' ' + x.label + '（文書' + x.sum[0] + '・条件表' + x.sum[1] + '行・回答' + x.sum[2] + '問）'); }).reverse()));
+}
+function record(label) { const m = meta(S); if (!blank(S) && stepAdd(m.H, S, label, Date.now())) { m.hn = true; m.herr = ''; stepList(); later(); } }
+/** 書込みはすべてここを通す。同時に1つだけ */
+const saver = queue(async function () {
+  const who = S, m = meta(who), force = forced; forced = false;
+  if (!force && !needs(who, m)) return;
+  const last = m.H.steps[m.H.steps.length - 1];
+  if (snapOf(who) !== m.kept) { if (m.open) { m.hn = true; m.herr = ''; m.open = false; } if (Date.now() - (last ? last.at : 0) >= 600000) record('作業中'); }
+  busy = true; showDirty();
+  try {
+    const n = m.H.steps.length, res = await writeWork(who, m, store, force);
+    if (res) { m.at = Date.now(); m.err = ''; if (m.ls) { localStorage.removeItem(LS); m.ls = false; } if (res.listed) await relist(); }
+    if (m.copied) { if (who === S) { $('#name').value = S.name; say('別の画面で新しく保存されていたので、この画面の内容は「' + m.copied + '」として別に保存しました。', true); } m.copied = ''; }
+    if (who === S && m.H.steps.length !== n) stepList();
+  } catch (e) { m.err = e.message || String(e); clearTimeout(timer); timer = setTimeout(auto, 30000); throw e; }
+  finally { busy = false; showDirty(); }
+});
+function auto() { clearTimeout(timer); if (needs(S, meta(S))) saver().catch(function () { }); else showDirty(); }      // 失敗は saver が画面に出す
+function later() { clearTimeout(timer); timer = setTimeout(auto, GAS ? 4000 : 1000); }
 async function save() {
-  S.name = $('#name').value.trim() || '無題'; const id = S.id, now = snap(), who = S;
-  if (GAS) { who.id = await call('saveProject', id, S.name, JSON.stringify(S)); if (who === S) kept = now; env.projects = await call('listProjects'); lists(); say('ドライブの「例規チェック」フォルダーに保存しました。'); }
-  else { try { localStorage.setItem(LS, JSON.stringify(S)); kept = now; say('このブラウザに保存しました。'); } catch (e) { throw new Error('このブラウザでは保存できません。'); } }
+  S.name = $('#name').value.trim(); if (!S.id && blank(S)) { say('条文も条件表もないので、保存するものがありません。'); return; }
+  forced = true; await saver();
+  if (!$('#msg').textContent) say(GAS ? 'ドライブの「例規チェック」フォルダーに保存しました。' : 'このブラウザに保存しました。');
+}
+/** 別の作業に移る前に、残っている変更を書き終える。失敗したときだけ確かめる */
+async function leaveWork(what) {
+  try { while (needs(S, meta(S))) { await saver(); if (!dirty()) break; } return true; }
+  catch (e) { return confirm('保存できませんでした（' + e.message + '）。' + what + 'と、保存していない変更は消えます。続けますか。'); }
+}
+async function readWork(id) {
+  const t = await store.load(id); let j = null; try { j = JSON.parse(t); } catch (x) { }
+  const who = restore(j, id); let H = null, warn = '';
+  if (who.hid) { try { H = histRead(await store.load(who.hid)); } catch (e) { who.hid = ''; warn = 'これまでの段階の記録を読めませんでした。新しい記録を始めます。'; } }
+  return { who: who, H: H, warn: warn };
 }
 function lists() { const s = $('#open'); s.replaceChildren.apply(s, [h('option', { value: '' }, '保存した作業を開く')].concat(env.projects.map(function (p) { return h('option', { value: p.id }, p.name); }))); s.style.display = env.projects.length ? '' : 'none'; }
+async function relist() { try { env.projects = await store.list(); lists(); } catch (e) { } }      // 一覧が取れなくても、保存はできている
+/** 直接開いたとき：前の版の1件を移し、一番新しい作業を開く */
+async function startLocal() {
+  let old = null; try { const j = JSON.parse(localStorage.getItem(LS)); if (j && j.v) old = restore(j, ''); } catch (e) { }
+  if (old && blank(old)) { localStorage.removeItem(LS); old = null; }
+  if (old) { adopt(old, null, ''); meta(old).ls = true; await saver(); return; }      // 書けたら localStorage から消える
+  const L = await store.list(); if (!L.length) return;
+  const w = await readWork(L[0].id); if (!dirty()) { adopt(w.who, w.H); if (w.warn) say(w.warn, true); }
+}
 async function start() {
-  $('#save').addEventListener('click', guard(save)); $('#new').addEventListener('click', guard(function () { if (!leave('新しく始める')) return; S = fresh(); kept = snap(); touched(); go('条文'); }));
+  adopt(fresh());
+  $('#save').addEventListener('click', guard(save));
+  $('#new').addEventListener('click', guard(async function () { if (!(await leaveWork('新しく始める'))) return; adopt(fresh()); go('条文'); }));
   $('#name').addEventListener('input', function (e) { S.name = e.target.value; });
-  $('#open').addEventListener('change', guard(async function (e) { const id = e.target.value; e.target.value = ''; if (!id || !leave('別の作業を開く')) return; let j = null; const t = await call('loadProject', id); try { j = JSON.parse(t); } catch (x) { } S = restore(j, id); kept = snap(); touched(); go('条文'); say('「' + S.name + '」を開きました。'); }));
-  if (GAS) { try { env = await call('boot'); } catch (e) { say('起動時の読込みに失敗しました：' + e.message, true); } } else { try { const j = JSON.parse(localStorage.getItem(LS)); if (j && j.v) S = restore(j, ''); } catch (e) { } }
-  kept = snap(); let tm = 0; ['input', 'change', 'click'].forEach(function (k) { document.addEventListener(k, function () { clearTimeout(tm); tm = setTimeout(showDirty, 400); }); });
-  window.addEventListener('beforeunload', function (e) { if (dirty()) { e.preventDefault(); e.returnValue = ''; } });
+  $('#open').addEventListener('change', guard(async function (e) {
+    const id = e.target.value; e.target.value = ''; if (!id || id === S.id && !(await leaveWork('開き直す'))) return;
+    const w = await readWork(id); if (!(await leaveWork('別の作業を開く'))) return;
+    adopt(w.who, w.H); go('条文'); say('「' + titleOf(S) + '」を開きました。' + w.warn, !!w.warn);
+  }));
+  $('#back').addEventListener('change', guard(function (e) {
+    const i = e.target.value; e.target.value = ''; const x = i === '' ? null : meta(S).H.steps[+i]; if (!x) return;
+    const state = stepGet(meta(S).H, +i); record('戻す前');      // 古い段階が外れる前に、中身を取り出しておく
+    rewind(S, restore(state, S.id)); touched(); go(tab);
+    say(when(x.at) + ' の段階（' + x.label + '）に戻しました。戻す前の状態も「前の段階に戻る」に残っています。矛盾検査の結果などは残していないので、必要ならもう一度検査してください。');
+  }));
+  $('#drop').addEventListener('click', guard(async function () {
+    if (!confirm('この作業「' + titleOf(S) + '」と、その段階の記録を、このブラウザーから消します。元に戻せません。')) return;
+    await saver.idle(); const id = S.id, hid = S.hid; adopt(fresh());      // 先に切り替える。消した作業を書き直さないように
+    await store.drop(id, hid); await relist(); go('条文'); say('消しました。');
+  }));
+  ['input', 'change', 'click'].forEach(function (k) { let t = 0; document.addEventListener(k, function () { clearTimeout(t); t = setTimeout(showDirty, 400); later(); }); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) auto(); });
+  window.addEventListener('beforeunload', function (e) { if (dirty() || busy) { e.preventDefault(); e.returnValue = ''; } });
+  if (GAS) { try { env = await call('boot'); } catch (e) { say('起動時の読込みに失敗しました：' + e.message, true); } }
+  else { try { await startLocal(); } catch (e) { say('起動時の読込みに失敗しました：' + e.message, true); } await relist(); }
   Z3.want = env.z3Parts > 0 || !!(await idb('get')); lists(); z3Bar(); draw();
 }
 start();
