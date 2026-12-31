@@ -37,6 +37,7 @@ table{border-collapse:collapse;width:100%;font-size:14px}th,td{border-top:1px so
 .pick{border:1px solid var(--line);border-radius:3px;margin:12px 0;padding:8px 14px 12px;display:flex;flex-wrap:wrap;gap:6px 20px}.pick legend{padding:0 6px}.pick label{display:inline-flex;gap:6px;align-items:center;min-height:32px}.pick input{width:auto}
 .fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.span2{grid-column:span 2}
 details{margin:8px 0}summary{cursor:pointer;color:var(--blue)}
+.src{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px 28px;margin-top:12px;max-width:1040px}.src>div{min-width:0}
 .msg{padding:10px 14px;background:var(--bluebg);margin:12px 0;position:sticky;top:0;z-index:5;border-bottom:1px solid var(--line)}.msg.bad{background:var(--redbg)}.msg:empty{display:none}
 /* 期間の帯：起こる例を日付の上に描く */
 .band{margin:12px 0 4px;display:grid;grid-template-columns:minmax(90px,170px) minmax(0,1fr);gap:0 10px;font-size:13px;max-width:860px}
@@ -1088,6 +1089,14 @@ function placeError(r, d) {
   if (unitsAt(d, r.箇所).some(function (u) { return inSource(u, r.原文); })) return '';
   const o = d.units.concat(d.mid || []).filter(function (u) { return inSource(u, r.原文); })[0]; return '原文がその箇所にない' + (o ? '（' + o.at + 'にあります）' : '');
 }
+/** 条件表の行のもとになった条文。条の全体 text と、そのうち原文に当たる所 from〜to（見つからなければ、どちらも0） */
+function sourceOf(r, docs) {
+  const d = docs.filter(function (x) { return x.id === r.文書; })[0], L = d ? unitsAt(d, r.箇所) : [], u = L.filter(function (x) { return inSource(x, r.原文); })[0] || L[0]; if (!u) return null;
+  const P = u.art ? u.art.paras : [u.para], show = function (p) { return (u.art && p.n > 1 ? p.n + ' ' : '') + pretty({ para: p }); }, i = P.indexOf(u.para), body = show(u.para);
+  const q = tight(norm(r.原文 || '').replace(/^\s*\(\d+\)\s*/, '')), m = q && body.match(new RegExp(q.split('').map(function (c) { return c.replace(/[.*+?^${}|[\]\\]/, '\\$&'); }).join('[\\s（）()]*') + '）?'));      // 空白と括弧の違いは無視する
+  const from = m ? P.slice(0, i).map(show).concat(['']).join('\n').length + m.index : 0;
+  return { caption: u.art ? u.art.caption : '', text: P.map(show).join('\n'), from: from, to: m ? from + m[0].length : 0 };
+}
 function verifyRule(r, docs) {
   const e = [], d = docs.filter(function (x) { return x.id === r.文書; })[0], w = d && placeError(r, d);
   if (!d) e.push('文書IDがない'); else if (w) e.push(w);
@@ -1319,7 +1328,7 @@ function buildModel(rules, premises) {
     if (!x.s) return;                       // 「2週間前までに」など、期限だけの定め。始まった後のことは調べない
     if (!x.e) {
       if (!/義務|禁止/.test(x.r.区分) || isApply(x.r)) return; const y = endAt(x);
-      if (y) notes.push(x.id + ' には終わりがありませんが、' + y + ' に定めがあるため、「終わりなし」とはしていません'); else jobs.push({ level: '要確認', kind: '終わりなし', ids: x.id, msg: '終わりの定めがありません', fixed: true }); return;
+      if (y) notes.push(x.id + ' には終わりがありませんが、' + y + ' に定めがあるため、「終わりなし」とはしていません'); else jobs.push({ level: '要確認', kind: '終わりなし', ids: x.id, msg: '終わりの定めがありません', rules: [x], fixed: true }); return;
     }
     if (dateEvents(x.e).some(function (e) { return occ(e).k !== 'true'; })) job('誤り', '終わりなし', [x], x.id, '始まった後、終わりの日が来ない場合があります', AND(x.c, occD(x.s), NOT(occD(x.e))));
     job('要確認', '期間の逆転', [x], x.id, '始まりより前に終わる（期間が空になる）場合があります', AND(x.c, occD(x.s), occD(x.e), CMP(x.e, '<', x.s)), false, [plan(x.r.開始, x.r.終了, [x])]);
@@ -1556,7 +1565,7 @@ function buildNumModel(rules, prem) {
   prem.forEach(function (p) { const c = consts([p]), k = Object.keys(c)[0]; if (k && qC(c[k], C[k])) errors.push('数値の前提「' + p.式 + '」が、同じ「' + k + '」を決める別の前提と食い違っています'); });
   prem.forEach(function (p) { if (!p.式) return; const m = norm(p.式).trim().match(/^([^\s()<>=+\-*/,、]+)\s*[=＝]/); if (m && C[m[1]] && !/[<>]/.test(p.式)) return; try { const f = nparser(p.式, C).cond(); base.push({ f: f, s: names2(f) }); } catch (e) { errors.push('数値の前提「' + p.式 + '」: ' + e.message); } });
   const R = []; rules.forEach(function (r) { if (r.単位) units[r.項目] = r.単位; try { R.push({ id: r.ID, r: r, c: r.条件 ? nparser(r.条件, C).cond() : TT, f: r.区分 === '基準' ? nparser(r.式, C).cond() : nparser(r.式, C).num() }); } catch (e) { errors.push('数値の規定 ' + r.ID + ': ' + e.message); } });
-  const jobs = [], job = function (level, kind, rs, msg, f, show, ok, own) { jobs.push({ num: true, level: level, kind: kind, ids: rs.map(function (x) { return x.id; }).join(' と ') || '前提', msg: msg, f: AND(rel(f), f), own: own || names2(f), show: show || [], ok: ok }); };
+  const jobs = [], job = function (level, kind, rs, msg, f, show, ok, own) { jobs.push({ num: true, rules: rs, level: level, kind: kind, ids: rs.map(function (x) { return x.id; }).join(' と ') || '前提', msg: msg, f: AND(rel(f), f), own: own || names2(f), show: show || [], ok: ok }); };
   const by = function (k) { return R.filter(function (x) { return x.r.区分 === k; }); }, V = function (x) { return { t: x.id + 'の' + x.r.項目, e: x.f, u: x.r.単位 }; }, same = function (a, b) { return a.r.項目 === b.r.項目; };
   if (R.length) job('誤り', '数値の前提', [], '数値の前提どうしが矛盾しています', base.reduce(function (a, p) { return AND(a, p.f); }, TT), [], true);
   R.forEach(function (x) { job('要確認', '適用場面', [x], 'この規定が働く場面がありません（条件が両立しません）', x.c, [], true); });
@@ -1744,7 +1753,7 @@ function egovNote(d) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-31d';
+const VERSION = '2026-12-31e';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -1928,7 +1937,7 @@ const VIEWS = {
   矛盾検査: function () {
     if (!S.rules.length && !S.nums.length) return [h('h2', {}, '矛盾検査'), empty('条件表がまだありません。', '条件表')];
     if (!V) return [h('h2', {}, '矛盾検査'), h('p', { cls: 'lead' }, '条件表と前提から、終わりが来ない、期間の空白、義務と禁止の衝突、上限超え、区分の空白、額の逆転などが起こりうるかを調べます。'), h('div', { cls: 'row' }, btn('矛盾を検査する', function () { return inspect().then(draw); }, 'main'))];
-    const F = faults(), T = tableRows(), card = function (r) { return h('div', { cls: 'item ' + (r.level === '誤り' ? 'err' : 'warn') }, h('div', { cls: 'hd' }, h('span', { cls: 'tag' }, r.level), h('span', { cls: 'where' }, r.kind), r.ids), h('div', {}, r.msg), r.m ? [band(r), h('div', { cls: 'sub' }, '起こる例：' + r.ex)] : r.ex ? h('div', { cls: r.num ? 'ex' : 'sub' }, (r.num ? '起こる例：' : '') + r.ex) : null,
+    const F = faults(), T = tableRows(), card = function (r) { return h('div', { cls: 'item ' + (r.level === '誤り' ? 'err' : 'warn') }, h('div', { cls: 'hd' }, h('span', { cls: 'tag' }, r.level), h('span', { cls: 'where' }, r.kind), r.ids), h('div', {}, r.msg), r.m ? [band(r), h('div', { cls: 'sub' }, '起こる例：' + r.ex)] : r.ex ? h('div', { cls: r.num ? 'ex' : 'sub' }, (r.num ? '起こる例：' : '') + r.ex) : null, sources(r),
       (r.fix || []).map(function (t) { return h('div', { cls: 'row' }, h('span', { cls: 'sub' }, '実際には起こらないなら、前提に足してください：' + t), btn('前提に足して検査し直す', function () { S.prem.push({ 式: t, 説明: '矛盾検査（' + r.ids + '）で足した' }); return inspect().then(draw); })); })); };
     return [h('h2', {}, F.length ? '矛盾のおそれ ' + F.length + '件' : !V.checked ? '検査できる行がありません' : V.skipped || V.part ? '調べた範囲では、矛盾は見つかりませんでした' : '矛盾は見つかりませんでした'),
       h('p', { cls: 'lead' }, V.checked + '通りを調べました。' + (V.z3 ? (V.both ? 'Z3と内蔵の判定器の両方で判定できた' + V.both + '通りは、' + (V.diff ? V.diff + '件が一致しませんでした。' : 'すべて一致しました。') : '') + (V.zonly ? '残り' + V.zonly + '通りはZ3だけで判定しました。' : '') : 'Z3が入っていないため、内蔵の判定器だけで判定しました。' + (V.part ? '金額・基準値の' + V.part + '通りは境目の値を当てはめただけなので、「なし」とは言い切れません。' : '')) + (V.skipped ? (S.rules.length + S.nums.length) + '行のうち' + V.skipped + '行は、式か原文に直すところがあるため使っていません。' : '')),
@@ -2012,7 +2021,7 @@ async function inspect() {
   const docs = need().res.docs, X = tableFixes(docs, S.rules, S.nums, S.prem, S.nprem), M = X.M, N = X.N, use = X.use, rows = X.rows, smt = []; let diff = 0, n = 0, both = 0, zonly = 0, part = 0, broken = {};
   if (Z3.want && !Z3.on) { say('Z3を読み込んでいます…'); await Z3.load().then(function () { say(''); }).catch(function (e) { Z3.want = false; z3Bar('読み込めませんでした'); say('Z3を読み込めませんでした（' + e.message + '）。内蔵の判定器だけで調べました。', true); }); }
   for (const j of (use.length ? M.jobs : []).concat(N.jobs)) {
-    if (broken[!!j.num]) continue; n++; if (j.fixed) { rows.push({ level: j.level, kind: j.kind, ids: j.ids, msg: j.msg, ex: '' }); continue; }
+    if (broken[!!j.num]) continue; n++; if (j.fixed) { rows.push({ level: j.level, kind: j.kind, ids: j.ids, rules: j.rules, msg: j.msg, ex: '' }); continue; }
     let own = null, m = null, z = null, q, get;
     if (j.num) { q = numSmt(j.f, N.units); get = q.get; m = probe(j.f, N.units); own = m ? 'sat' : null; }            // 境目の値で例が見つかれば確実。見つからないときは判断しない
     else { q = smtOf(j.f); get = q.get.slice(q.text.length); try { m = solve(j.f); own = m ? 'sat' : 'unsat'; } catch (e) { own = null; } }
@@ -2022,17 +2031,27 @@ async function inspect() {
       if (z === 'sat' && !m) { m = j.num ? numModel(o.out, q) : z3Model(o.out, q.map); if (j.num) { if (ntrue(j.f, m)) own = 'sat'; else own = 'unsat'; } }            // Z3の例を、別の計算で検算する
       if (z && own) both++; else if (z) zonly++;
     }
-    if (own && z && own !== z) { diff++; rows.push({ level: '誤り', kind: '判定の不一致', ids: j.ids, msg: j.kind + 'の判定が、Z3と内蔵の判定器で分かれました。この項目は使わないでください。', ex: '' }); continue; }
+    if (own && z && own !== z) { diff++; rows.push({ level: '誤り', kind: '判定の不一致', ids: j.ids, rules: j.rules, msg: j.kind + 'の判定が、Z3と内蔵の判定器で分かれました。この項目は使わないでください。', ex: '' }); continue; }
     let r = z || own; if (!r && j.num) { if (!Z3.on) { part++; continue; } }
-    if (!r) { rows.push({ level: '要確認', kind: '判定できず', ids: j.ids, msg: j.kind + '：時間内に判定できませんでした。条件表を分けて試してください。', ex: '' }); continue; }
+    if (!r) { rows.push({ level: '要確認', kind: '判定できず', ids: j.ids, rules: j.rules, msg: j.kind + '：時間内に判定できませんでした。条件表を分けて試してください。', ex: '' }); continue; }
     if (j.ok ? r === 'unsat' : r === 'sat') {
       const o = m && !j.ok && !j.num ? refine(j, m) : { level: j.level, msg: j.msg, fix: [], m: m };
-      rows.push({ level: o.level, kind: j.kind, ids: j.ids, msg: o.msg, fix: o.fix, ex: m && !j.ok ? (j.num ? numExample(j, m, N.units) : example(j, o.m)) : '', m: j.ok || j.num ? null : o.m, j: j, num: j.num });
+      rows.push({ level: o.level, kind: j.kind, ids: j.ids, rules: j.rules, msg: o.msg, fix: o.fix, ex: m && !j.ok ? (j.num ? numExample(j, m, N.units) : example(j, o.m)) : '', m: j.ok || j.num ? null : o.m, j: j, num: j.num });
     }
     if (/^(前提の点検|数値の前提)$/.test(j.kind) && r === 'unsat') broken[!!j.num] = true;
   }
   const O = ['誤り', '要確認', '表の直し']; rows.sort(function (a, b) { return O.indexOf(a.level) - O.indexOf(b.level); });
   V = { rows: rows, checked: n, diff: diff, both: both, zonly: zonly, part: part, z3: Z3.on, skipped: X.unused, notes: M.notes.concat(N.notes), auto: M.auto, smt: smt, R: M.R };
+}
+/** 結果に関係する規定ごとに、もとの条文と、そこから読み取った条件や式を並べる */
+function sources(r) {
+  const L = (r.rules || []).map(function (x) {
+    const w = x.r, s = sourceOf(w, A.res.docs);
+    return h('div', {}, h('div', {}, h('b', {}, w.ID), ' ' + w.文書 + ' ' + w.箇所 + (s && s.caption ? '（' + s.caption + '）' : '') + ' ', h('span', { cls: 'sub' }, (w.項目 || w.行為 || '') + '（' + w.区分 + '）')),
+      h('blockquote', { cls: 'law' }, w.原文), h('div', { cls: 'sub' }, '読み取った内容　' + ['条件', '式', '開始', '終了'].filter(function (k) { return w[k]; }).map(function (k) { return k + '：' + w[k]; }).join('　')),
+      s ? h('details', {}, h('summary', {}, '条文全体を見る'), h('blockquote', { cls: 'law' }, s.text.slice(0, s.from), h('mark', {}, s.text.slice(s.from, s.to)), s.text.slice(s.to))) : null);
+  }), g = h('div', { cls: 'src' }, L);
+  return !L.length ? null : L.length > 4 ? h('details', {}, h('summary', {}, 'もとの条文を見る（' + L.length + '件）'), g) : g;
 }
 /** 起こる例を、日付の上の帯で描く */
 function band(r) {
