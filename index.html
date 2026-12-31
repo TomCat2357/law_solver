@@ -29,7 +29,7 @@ label.f{display:block;font-size:13px;color:var(--sub)}label.f>input,label.f>sele
 .item.err::before{background:var(--red)}.item.warn::before{background:#d09a2a}.item.ok::before{background:var(--ok)}
 .tag{display:inline-block;font-size:12.5px;padding:0 7px;border-radius:2px;background:var(--desk);margin-right:8px}
 .err>.hd .tag:first-child{background:var(--redbg);color:var(--red)}.warn>.hd .tag:first-child{background:var(--amberbg);color:var(--amber)}
-.where{font-weight:700;margin-right:8px}.hint{color:var(--blue)}.sub{color:var(--sub);font-size:13.5px}
+.where{font-weight:700;margin-right:8px}.hint{color:var(--blue)}.nm{font-weight:700;color:var(--blue);background:var(--bluebg);border-radius:2px;padding:1px 5px}label.nmf>input{font-weight:700;color:var(--blue)}.sub{color:var(--sub);font-size:13.5px}
 blockquote{margin:8px 0;padding:0 0 0 12px;border-left:1px solid var(--line);max-width:52em;white-space:pre-wrap;overflow-wrap:anywhere}
 mark{background:none;color:var(--red);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
 table{border-collapse:collapse;width:100%;font-size:14px}th,td{border-top:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{color:var(--sub);font-weight:400}
@@ -1089,11 +1089,19 @@ function placeError(r, d) {
   if (unitsAt(d, r.箇所).some(function (u) { return inSource(u, r.原文); })) return '';
   const o = d.units.concat(d.mid || []).filter(function (u) { return inSource(u, r.原文); })[0]; return '原文がその箇所にない' + (o ? '（' + o.at + 'にあります）' : '');
 }
+const plainRe = function (s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+/** 文の中の、文書の略称と条件表の行のIDを切り出す。[文字, 種類] の並びで返す。「法」などは普通の語にもあるので、条や別表の前にあるときだけ略称とみる */
+function nameParts(t, docs, ids) {
+  const or = function (L) { return (L || []).filter(Boolean).sort(function (a, b) { return b.length - a.length; }).map(plainRe).join('|') || '(?!)'; }, out = []; let i = 0, m;
+  const re = new RegExp('(?<![一-龠々ァ-ヶーA-Za-z\\d])(?:(' + or(docs) + ')(?=[ 　]?(?:第[\\d０-９一二三四五六七八九十百]|別表|様式|附則|別記|全体))|(' + or(ids) + ')(?![A-Za-z\\d]))', 'g');
+  while ((m = re.exec(t))) { if (m.index > i) out.push([t.slice(i, m.index), '']); out.push([m[0], m[1] ? 'doc' : 'id']); i = re.lastIndex; }
+  return i < t.length ? out.concat([[t.slice(i), '']]) : out;
+}
 /** 条件表の行のもとになった条文。条の全体 text と、そのうち原文に当たる所 from〜to（見つからなければ、どちらも0） */
 function sourceOf(r, docs) {
   const d = docs.filter(function (x) { return x.id === r.文書; })[0], L = d ? unitsAt(d, r.箇所) : [], u = L.filter(function (x) { return inSource(x, r.原文); })[0] || L[0]; if (!u) return null;
   const P = u.art ? u.art.paras : [u.para], show = function (p) { return (u.art && p.n > 1 ? p.n + ' ' : '') + pretty({ para: p }); }, i = P.indexOf(u.para), body = show(u.para);
-  const q = tight(norm(r.原文 || '').replace(/^\s*\(\d+\)\s*/, '')), m = q && body.match(new RegExp(q.split('').map(function (c) { return c.replace(/[.*+?^${}|[\]\\]/, '\\$&'); }).join('[\\s（）()]*') + '）?'));      // 空白と括弧の違いは無視する
+  const q = tight(norm(r.原文 || '').replace(/^\s*\(\d+\)\s*/, '')), m = q && body.match(new RegExp(q.split('').map(plainRe).join('[\\s（）()]*') + '）?'));      // 空白と括弧の違いは無視する
   const from = m ? P.slice(0, i).map(show).concat(['']).join('\n').length + m.index : 0;
   return { caption: u.art ? u.art.caption : '', text: P.map(show).join('\n'), from: from, to: m ? from + m[0].length : 0 };
 }
@@ -1753,7 +1761,7 @@ function egovNote(d) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-31e';
+const VERSION = '2026-12-31f';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -1764,6 +1772,10 @@ function h(tag, at) {
   [].slice.call(arguments, 2).forEach(function add(c) { if (Array.isArray(c)) c.forEach(add); else if (c !== null && c !== undefined && c !== false) e.append(c); });
   return e;
 }
+/** 文書の略称。どの画面でも同じ見た目にする */
+const nm = function (id) { return h('span', { cls: 'nm' }, id); };
+/** 文の中の略称を目立たせる。ids を渡すと、条件表の行のIDも太字にする */
+const named = function (t, ids) { return nameParts(String(t || ''), S.docs.map(function (d) { return d.id; }), ids).map(function (p) { return p[1] === 'doc' ? nm(p[0]) : p[1] ? h('b', {}, p[0]) : p[0]; }); };
 const RK = ['ID', '文書', '箇所', '主体', '行為', '対象', '区分', '条件', '開始', '終了', '覆う規定', '原文'];
 let S = fresh(), A = null, V = null, tab = '条文', env = { z3Parts: 0, gemini: false, projects: [] };
 /** 保存した作業の形を確かめて開く */
@@ -1833,7 +1845,7 @@ const VIEWS = {
       const url = h('input', { type: 'url', placeholder: 'GoogleドキュメントのURLから読み込む', 'aria-label': 'GoogleドキュメントのURL', style: 'flex:1 1 260px' });
       return h('div', { cls: 'doc' },
         h('div', { cls: 'grid' },
-          h('label', { cls: 'f' }, '略称', h('input', { value: d.id, oninput: set('id'), onchange: rename })),
+          h('label', { cls: 'f nmf' }, '略称', h('input', { value: d.id, oninput: set('id'), onchange: rename })),
           h('label', { cls: 'f' }, '正式名称', h('input', { value: d.title, oninput: set('title') })),
           h('label', { cls: 'f' }, '旧版', prev),
           h('label', { cls: 'f' }, 'この文書を', h('select', { onchange: function (e) { d.check = e.target.value === '1'; touched(); } }, ['点検する', '参照だけ'].map(function (t, k) { const o = h('option', { value: k ? '0' : '1' }, t); if ((d.check !== false) === !k) o.selected = true; return o; })))),
@@ -1849,21 +1861,21 @@ const VIEWS = {
     if (!S.docs.length) return [h('h2', {}, '指摘'), empty('まだ条文がありません。', '条文')]; need();
     const f = A.res.findings, none = A.res.docs.some(function (d) { return !d.arts.length; }), R = tally(A.res.every);
     return [h('h2', {}, '指摘 ' + f.length + '件'), f.length ? h('p', { cls: 'sub' }, ['誤り', '要確認', '字句'].map(function (k) { return k + ' ' + f.filter(function (x) { return x.level === k; }).length + '件'; }).join('　')) : null, h('p', { cls: 'lead' }, R.line + '下の数が実際と違うときは、読み取れていない条文があります。本文の番号を確かめてください。'), R.names.length ? h('p', { cls: 'sub' }, lawList(R.names, 10)) : null,
-      table(['文書', '条', '項', '号', '別表・様式', '附則'], A.res.docs.map(function (d) { return [d.id + (d.isOld ? '（旧版）' : '') + (d.check ? '' : '：参照だけ')].concat(counts(d).map(String)); }), 'slim'),
-      S.docs.filter(function (d) { return d.src; }).map(function (d) { return h('p', { cls: 'sub', style: 'overflow-wrap:anywhere' }, d.id + '：' + egovNote(d)); }),
+      table(['文書', '条', '項', '号', '別表・様式', '附則'], A.res.docs.map(function (d) { return [[nm(d.id), (d.isOld ? '（旧版）' : '') + (d.check ? '' : '：参照だけ')]].concat(counts(d).map(String)); }), 'slim'),
+      S.docs.filter(function (d) { return d.src; }).map(function (d) { return h('p', { cls: 'sub', style: 'overflow-wrap:anywhere' }, nm(d.id), '：' + egovNote(d)); }),
       A.res.docs.some(function (d) { return d.fu > 2; }) ? h('p', { cls: 'sub' }, '附則が3つ以上ある文書では、最初と最後の附則だけを点検します（途中の改正附則は、当時の条番号を指しているため。書き誤りだけは調べます）。') : null, none ? h('p', { style: 'color:var(--red);font-weight:700' }, '条を読み取れない文書があります。その文書は点検できていません。') : null,
       todo().length ? h('div', { cls: 'row' }, h('b', {}, 'AI確認で、人が確かめるものが' + todo().length + '件あります。'), btn('AI確認を開く', function () { go('AI確認'); })) : null,
       f.length ? f.map(function (x) {
         const d = A.res.docs.filter(function (y) { return y.id === x.doc; })[0], u = findUnit(d, x.at);
-        return h('div', { cls: 'item ' + (x.level === '誤り' ? 'err' : x.level === '要確認' ? 'warn' : '') }, h('div', { cls: 'hd' }, h('span', { cls: 'tag' }, x.level), h('span', { cls: 'where' }, x.doc + ' ' + x.at), x.target), h('div', {}, x.reason, x.hint ? h('div', { cls: 'hint' }, '候補：' + x.hint) : null), u ? h('details', {}, h('summary', {}, '条文を見る'), quote(paraText(u.para), x.target.replace(/[「」]/g, ''))) : null);
+        return h('div', { cls: 'item ' + (x.level === '誤り' ? 'err' : x.level === '要確認' ? 'warn' : '') }, h('div', { cls: 'hd' }, h('span', { cls: 'tag' }, x.level), h('span', { cls: 'where' }, nm(x.doc), ' ' + x.at), named(x.target)), h('div', {}, named(x.reason), x.hint ? h('div', { cls: 'hint' }, '候補：', named(x.hint)) : null), u ? h('details', {}, h('summary', {}, '条文を見る'), quote(paraText(u.para), x.target.replace(/[「」]/g, ''))) : null);
       }) : h('p', {}, '読み取れた範囲では、機械で分かる誤りは見つかりませんでした。意味の誤りや、登録していない法令への引用は調べていません。'),
       h('div', { cls: 'row' }, !f.length ? null : btn('指摘を表としてコピー', function () { return copy(tables().filter(function (t) { return t.name === '指摘'; })[0].rows.map(function (r) { return r.map(function (c) { return String(c).replace(/[\t\n]/g, ' '); }).join('\t'); }).join('\n')).then(function () { say('コピーしました。Excelやスプレッドシートにそのまま貼り付けられます。'); }); }), btn('全部まとめて出力する', function () { go('一括出力'); }), GAS ? sheetBtn() : null),
       A.res.moves.length ? [h('h3', {}, '旧版との条の対応'), h('p', { cls: 'sub' }, '文章の近さで対応づけています。引用の条ずれは、この対応をもとに調べます。対応が違うときは、条ずれの指摘も当てになりません。'),
-        h('details', { open: A.res.moves.some(function (m) { return m.kind === '移動'; }) ? '' : null }, h('summary', {}, '移動' + A.res.moves.filter(function (m) { return m.kind === '移動'; }).length + '、新設' + A.res.moves.filter(function (m) { return m.kind === '新設'; }).length + '、削除・全面変更' + A.res.moves.filter(function (m) { return m.kind === '削除・全面変更'; }).length), table(['文書', '旧版', '新版', '変化'], A.res.moves.map(function (m) { return [m.doc, m.from, m.to, m.kind]; })))] : null,
+        h('details', { open: A.res.moves.some(function (m) { return m.kind === '移動'; }) ? '' : null }, h('summary', {}, '移動' + A.res.moves.filter(function (m) { return m.kind === '移動'; }).length + '、新設' + A.res.moves.filter(function (m) { return m.kind === '新設'; }).length + '、削除・全面変更' + A.res.moves.filter(function (m) { return m.kind === '削除・全面変更'; }).length), table(['文書', '旧版', '新版', '変化'], A.res.moves.map(function (m) { return [nm(m.doc), m.from, m.to, m.kind]; })))] : null,
       h('h3', {}, '引用の一覧'), h('p', { cls: 'sub' }, '旧版を登録していない文書では、条番号の1つずれを見落とすことがあります。引用先の見出しが合っているか、目でも確かめてください。'),
-      h('details', {}, h('summary', {}, A.res.refs.length + '件を表示'), table(['箇所', '引用', '後に続く文', '引用先', '引用先の書き出し'], A.res.refs.map(function (r) { return [r.doc + ' ' + r.at, r.label, r.tail, r.to, r.head]; }))),
-      h('h3', {}, '数値の一覧'), h('details', {}, h('summary', {}, A.N.length + '件を表示'), table(['箇所', '直前の語', '条文の表記', '以上・以下など', '読み取った値'], A.N)),
-      h('h3', {}, '条文の分解'), h('details', {}, h('summary', {}, A.B.length + '文を表示'), table(['箇所', '主体', '区分', '期間', '条件', '例外・限定', 'あいまいな語'], A.B.map(function (b) { return [b.doc + ' ' + b.at, b.subject, b.modality, b.period, b.cond, b.except, b.vague]; }))),
+      h('details', {}, h('summary', {}, A.res.refs.length + '件を表示'), table(['箇所', '引用', '後に続く文', '引用先', '引用先の書き出し'], A.res.refs.map(function (r) { return [[nm(r.doc), ' ' + r.at], r.label, r.tail, named(r.to), r.head]; }))),
+      h('h3', {}, '数値の一覧'), h('details', {}, h('summary', {}, A.N.length + '件を表示'), table(['箇所', '直前の語', '条文の表記', '以上・以下など', '読み取った値'], A.N.map(function (r) { return [named(r[0])].concat(r.slice(1)); }))),
+      h('h3', {}, '条文の分解'), h('details', {}, h('summary', {}, A.B.length + '文を表示'), table(['箇所', '主体', '区分', '期間', '条件', '例外・限定', 'あいまいな語'], A.B.map(function (b) { return [[nm(b.doc), ' ' + b.at], b.subject, b.modality, b.period, b.cond, b.except, b.vague]; }))),
       h('div', { cls: 'row' }, btn('AI確認へ進む', function () { go('AI確認'); }, 'main'))];
   },
   AI確認: function () {
@@ -1889,7 +1901,7 @@ const VIEWS = {
     const T = todo(), why = {}; T.forEach(function (x) { why[x.q.key] = x.why; });
     const card = function (q) {
       const a = S.ans[q.key], w = why[q.key], k = /^要再/.test(w || ''), by = a && !unanswered(q) && !w;
-      return h('div', { cls: 'item ' + (k ? 'err' : w ? 'warn' : by ? 'ok' : '') }, h('div', {}, h('span', { cls: 'tag' }, q.id), h('span', { cls: 'where' }, q.doc + ' ' + q.at), q.ask),
+      return h('div', { cls: 'item ' + (k ? 'err' : w ? 'warn' : by ? 'ok' : '') }, h('div', {}, h('span', { cls: 'tag' }, q.id), h('span', { cls: 'where' }, nm(q.doc), ' ' + q.at), named(q.ask)),
         a ? h('div', {}, h('b', {}, a.answer || '（回答なし）'), '　' + (a.reason || ''), k ? h('div', { cls: 'hint', style: 'color:var(--red)' }, w) : null, a.quote ? h('blockquote', { cls: 'law' }, a.quote) : null) : h('div', { cls: 'sub' }, '未回答'),
         h('details', {}, h('summary', {}, '資料を見る'), h('blockquote', { cls: 'law' }, q.material)),
         h('label', { cls: 'sub' }, '人の判断 ', h('select', { onchange: function (e) { S.human[q.key] = e.target.value; S.hmk[q.key] = q.mk; } }, [''].concat(q.options).map(function (o) { const x = h('option', { value: o }, o || '未記入'); if (S.human[q.key] === o) x.selected = true; return x; })), q.was ? h('span', { cls: 'hint', style: 'color:var(--red)' }, ' この判断の後に条文が変わりました。もう一度選び直してください。') : null));
@@ -1908,7 +1920,7 @@ const VIEWS = {
       const chk = function () { const v = verifyRule(r, docs); ok.textContent = r.済 ? '確認済みを取り消す' : '原文と見比べて確認した'; st.textContent = (v === 'OK' ? '式と原文を確認できました' : v) + (r.済 ? '。人が確認済み' : '。人の確認がまだです'); box.className = 'item ' + (v !== 'OK' ? 'err' : r.済 ? 'ok' : 'warn'); };
       const inp = function (k, cls, ph) { return h('label', { cls: 'f ' + (cls || '') }, k, h('input', { value: r[k] || '', placeholder: ph || '', oninput: function (e) { edit(k, e.target.value); } })); };
       const sel = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, ['義務', '努力義務', '権限', '禁止'].map(function (o) { const x = h('option', {}, o); if (r.区分 === o) x.selected = true; return x; }));
-      box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('主体'), inp('行為'), inp('対象'), inp('覆う規定', '', '例：R2,R3'), inp('開始', '', '縦覧満了日+1'), inp('終了', '', '完了告示日'), inp('条件', 'span2', '事後調査あり かつ 廃止 でない')),
+      box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('主体'), inp('行為'), inp('対象'), inp('覆う規定', '', '例：R2,R3'), inp('開始', '', '縦覧満了日+1'), inp('終了', '', '完了告示日'), inp('条件', 'span2', '事後調査あり かつ 廃止 でない')),
         h('label', { cls: 'f', style: 'margin-top:6px' }, '原文', h('textarea', { cls: 'law', rows: 2, value: r.原文 || '', oninput: function (e) { edit('原文', e.target.value); } })), st,
         h('div', { cls: 'row' }, ok, btn('この行を消す', function () { S.rules.splice(i, 1); V = null; draw(); })));
       chk(); return box;
@@ -1919,7 +1931,7 @@ const VIEWS = {
       const chk = function () { const v = verifyNum(r, docs, consts(S.nprem)); ok.textContent = r.済 ? '確認済みを取り消す' : '原文と見比べて確認した'; st.textContent = (v === 'OK' ? '式と原文を確認できました' : v) + (r.済 ? '。人が確認済み' : '。人の確認がまだです'); box.className = 'item ' + (v !== 'OK' ? 'err' : r.済 ? 'ok' : 'warn'); };
       const inp = function (k, cls, ph) { return h('label', { cls: 'f ' + (cls || '') }, k, h('input', { value: r[k] || '', placeholder: ph || '', oninput: function (e) { edit(k, e.target.value); } })); };
       const sel = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, NKUBUN.map(function (o) { const x = h('option', {}, o); if (r.区分 === o) x.selected = true; return x; }));
-      box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('項目', '', '補助額'), inp('単位', '', '円'), inp('条件', 'span2', '設置費 > 50000 かつ 設置費 <= 100000'), inp('式', 'span2', '小さい方(設置費 * 1/2, 40000)')),
+      box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('項目', '', '補助額'), inp('単位', '', '円'), inp('条件', 'span2', '設置費 > 50000 かつ 設置費 <= 100000'), inp('式', 'span2', '小さい方(設置費 * 1/2, 40000)')),
         h('label', { cls: 'f', style: 'margin-top:6px' }, '原文', h('textarea', { cls: 'law', rows: 2, value: r.原文 || '', oninput: function (e) { edit('原文', e.target.value); } })), st,
         h('div', { cls: 'row' }, ok, btn('この行を消す', function () { S.nums.splice(i, 1); V = null; draw(); })));
       chk(); return box;
@@ -1937,7 +1949,7 @@ const VIEWS = {
   矛盾検査: function () {
     if (!S.rules.length && !S.nums.length) return [h('h2', {}, '矛盾検査'), empty('条件表がまだありません。', '条件表')];
     if (!V) return [h('h2', {}, '矛盾検査'), h('p', { cls: 'lead' }, '条件表と前提から、終わりが来ない、期間の空白、義務と禁止の衝突、上限超え、区分の空白、額の逆転などが起こりうるかを調べます。'), h('div', { cls: 'row' }, btn('矛盾を検査する', function () { return inspect().then(draw); }, 'main'))];
-    const F = faults(), T = tableRows(), card = function (r) { return h('div', { cls: 'item ' + (r.level === '誤り' ? 'err' : 'warn') }, h('div', { cls: 'hd' }, h('span', { cls: 'tag' }, r.level), h('span', { cls: 'where' }, r.kind), r.ids), h('div', {}, r.msg), r.m ? [band(r), h('div', { cls: 'sub' }, '起こる例：' + r.ex)] : r.ex ? h('div', { cls: r.num ? 'ex' : 'sub' }, (r.num ? '起こる例：' : '') + r.ex) : null, sources(r),
+    const F = faults(), T = tableRows(), ids = S.rules.concat(S.nums).map(function (r) { return r.ID; }), card = function (r) { return h('div', { cls: 'item ' + (r.level === '誤り' ? 'err' : 'warn') }, h('div', { cls: 'hd' }, h('span', { cls: 'tag' }, r.level), h('span', { cls: 'where' }, r.kind), named(r.ids, ids)), h('div', {}, named(r.msg, ids)), r.m ? [band(r), h('div', { cls: 'sub' }, '起こる例：' + r.ex)] : r.ex ? h('div', { cls: r.num ? 'ex' : 'sub' }, r.num ? '起こる例：' : '', named(r.ex, ids)) : null, sources(r),
       (r.fix || []).map(function (t) { return h('div', { cls: 'row' }, h('span', { cls: 'sub' }, '実際には起こらないなら、前提に足してください：' + t), btn('前提に足して検査し直す', function () { S.prem.push({ 式: t, 説明: '矛盾検査（' + r.ids + '）で足した' }); return inspect().then(draw); })); })); };
     return [h('h2', {}, F.length ? '矛盾のおそれ ' + F.length + '件' : !V.checked ? '検査できる行がありません' : V.skipped || V.part ? '調べた範囲では、矛盾は見つかりませんでした' : '矛盾は見つかりませんでした'),
       h('p', { cls: 'lead' }, V.checked + '通りを調べました。' + (V.z3 ? (V.both ? 'Z3と内蔵の判定器の両方で判定できた' + V.both + '通りは、' + (V.diff ? V.diff + '件が一致しませんでした。' : 'すべて一致しました。') : '') + (V.zonly ? '残り' + V.zonly + '通りはZ3だけで判定しました。' : '') : 'Z3が入っていないため、内蔵の判定器だけで判定しました。' + (V.part ? '金額・基準値の' + V.part + '通りは境目の値を当てはめただけなので、「なし」とは言い切れません。' : '')) + (V.skipped ? (S.rules.length + S.nums.length) + '行のうち' + V.skipped + '行は、式か原文に直すところがあるため使っていません。' : '')),
@@ -2047,7 +2059,7 @@ async function inspect() {
 function sources(r) {
   const L = (r.rules || []).map(function (x) {
     const w = x.r, s = sourceOf(w, A.res.docs);
-    return h('div', {}, h('div', {}, h('b', {}, w.ID), ' ' + w.文書 + ' ' + w.箇所 + (s && s.caption ? '（' + s.caption + '）' : '') + ' ', h('span', { cls: 'sub' }, (w.項目 || w.行為 || '') + '（' + w.区分 + '）')),
+    return h('div', {}, h('div', {}, h('b', {}, w.ID), ' ', nm(w.文書), ' ' + w.箇所 + (s && s.caption ? '（' + s.caption + '）' : '') + ' ', h('span', { cls: 'sub' }, (w.項目 || w.行為 || '') + '（' + w.区分 + '）')),
       h('blockquote', { cls: 'law' }, w.原文), h('div', { cls: 'sub' }, '読み取った内容　' + ['条件', '式', '開始', '終了'].filter(function (k) { return w[k]; }).map(function (k) { return k + '：' + w[k]; }).join('　')),
       s ? h('details', {}, h('summary', {}, '条文全体を見る'), h('blockquote', { cls: 'law' }, s.text.slice(0, s.from), h('mark', {}, s.text.slice(s.from, s.to)), s.text.slice(s.to))) : null);
   }), g = h('div', { cls: 'src' }, L);
