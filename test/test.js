@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({});
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -803,6 +803,13 @@ test('矛盾の結果から、もとの条文をたどれる', function () {
   assert.strictEqual(hit('別表', '住宅　２万円')[1], '住宅 2万円');
   assert.strictEqual(hit('第1条第2項', '別の文である。')[1], '');          // 見つからなくても、条文は出す
   assert.strictEqual(hit('第9条', 'う。'), null); assert.strictEqual(X.sourceOf(nrow({ 文書: 'なし' }), D), null);
+});
+test('文の中の略称と行のIDを切り出す', function () {
+  const cut = function (t, ids) { const P = plain(X.nameParts(t, ['法', '条例', '新要綱', '要綱', 'A(1)', ''], ids)); assert.strictEqual(P.map(function (p) { return p[0]; }).join(''), t); return P.filter(function (p) { return p[1]; }).map(function (p) { return p[1] + ':' + p[0]; }); };
+  assert.deepStrictEqual(cut('新要綱第2条では当たるのに、条例 別表1と要綱附則では当たらない'), ['doc:新要綱', 'doc:条例', 'doc:要綱']);
+  assert.deepStrictEqual(cut('計算方法第1条、旧要綱第3条、地方自治法第2条、法による方法、A(1) 第3条'), ['doc:A(1)']);          // 長い語の一部と、条の前にない語は除く
+  assert.deepStrictEqual(cut('R1・R10がN2を超える（R1）', ['R1', 'N2']), ['id:R1', 'id:N2', 'id:R1']);
+  assert.deepStrictEqual(cut('R1と第3条'), []); assert.deepStrictEqual(plain(X.nameParts('', [], [])), []);
 });
 console.log('e-Govからの取込み');
 { // 短い名前を、この中だけで使う
