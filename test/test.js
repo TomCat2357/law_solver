@@ -4,8 +4,8 @@ const fs = require('fs'), path = require('path'), vm = require('vm'), assert = r
 const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
-const box = vm.createContext({});
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+const box = vm.createContext({ TextDecoder });
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -609,6 +609,13 @@ test('全部の質問を1つの文にまとめ、同じ条文は1回だけ載せ
 test('1回に渡す量を決めると、入る分だけを渡す。残りは次に渡せる', function () {
   const o = ask(); let left = o.Q, n = 0; while (left.length) { const b = X.buildBatch(o.r.docs, [], left, 10); assert.strictEqual(b.qs, 1); left = left.slice(b.qs); n++; } assert.strictEqual(n, o.Q.length);
   assert.ok(X.buildBatch(o.r.docs, [], o.Q, 1e6).qs === o.Q.length);
+});
+test('回答のファイルを、UTF-8・Shift_JIS・UTF-16のどれでも読み、文字でないファイルは断る', function () {
+  const t = '{"answer":"正しい"}', u16 = Buffer.from('\ufeff' + t, 'utf16le');
+  assert.strictEqual(X.decodeText(Buffer.from(t)), t); assert.strictEqual(X.decodeText(Buffer.from('\ufeff' + t)), t);
+  assert.strictEqual(X.decodeText(u16), t); assert.strictEqual(X.decodeText(Buffer.from(u16).swap16()), t);
+  assert.strictEqual(X.decodeText(Buffer.from([0x90, 0xB3, 0x82, 0xB5, 0x82, 0xA2])), '正しい');
+  assert.strictEqual(X.decodeText(Buffer.from([0x50, 0x4B, 3, 4, 0x14, 0, 6, 0])), null);
 });
 test('途中で切れた回答や、続けて貼った回答も、届いた分を読む', function () {
   const a = function (i) { return '{"id":"Q00' + i + '-abc","answer":"正しい","quote":"第1条の「補助」[注] {"}'; }, ids = function (s) { return Array.from(X.readAnswers(s).ans, function (x) { return x.id.slice(0, 4); }).join(); };

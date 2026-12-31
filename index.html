@@ -1042,6 +1042,12 @@ function jsonParts(s) {
   }
   return out;
 }
+/** ファイルの中身を文章にする。文字のファイルでなければ null。メモ帳などの古い保存形式（Shift_JIS、UTF-16）も読む */
+function decodeText(b) {
+  const L = b[0] === 0xFF && b[1] === 0xFE ? ['utf-16le'] : b[0] === 0xFE && b[1] === 0xFF ? ['utf-16be'] : ['utf-8', 'shift_jis'];
+  for (const k of L) { try { const t = new TextDecoder(k, { fatal: true }).decode(b); if (t.indexOf('\0') < 0) return t; } catch (e) { } }
+  return null;
+}
 /** 貼られた回答を種類ごとに分ける。いくつ続けて貼ってもよい。torn は、途中で切れるか崩れるかして使えない表があること */
 function readAnswers(s) {
   const o = { ans: [], tables: [], torn: false };
@@ -1844,7 +1850,7 @@ async function writeWork(who, m, store, force) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-31g';
+const VERSION = '2026-12-31h';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -1963,7 +1969,8 @@ const VIEWS = {
       return h('div', { cls: 'doc' }, h('b', {}, (i + 1) + '. ' + ({ 確認票: '選択式の質問に答えてもらう', 条件化: '期間の規定を式にしてもらう', 数値化: '金額・基準値を式にしてもらう' })[p.kind]), h('span', { cls: 'sub' }, '　' + p.text.length.toLocaleString() + '字' + (waiting(p) ? '' : '　済み')),
         h('div', { cls: 'row' }, btn('渡す文をコピー', function () { return copy(p.text).then(function () { say('コピーしました。Geminiに貼り、回答を下の欄に貼ってください。'); }); }),
           env.gemini ? btn('Geminiに送る', function () { const who = S; return call('askGemini', p.text).then(function (t) { if (S !== who) throw new Error('別の作業に切り替わったので、取り込みませんでした。'); S.pasted[i] = t; ta.value = t; const m = takeStep(t, p); draw(); say(m); }); }) : null,
-          btn('取り込む', function () { S.pasted[i] = ta.value; const m = takeStep(ta.value, p); draw(); say(m); }, 'main')), ta, h('details', {}, h('summary', {}, '渡す文を見る'), h('blockquote', {}, p.text.slice(0, 3000) + (p.text.length > 3000 ? '…' : ''))));
+          btn('取り込む', function () { S.pasted[i] = ta.value; const m = takeStep(ta.value, p); draw(); say(m); }, 'main'),
+          fromFiles(function (t) { S.pasted[i] = t; ta.value = t; return takeStep(t, p); })), ta, h('details', {}, h('summary', {}, '渡す文を見る'), h('blockquote', {}, p.text.slice(0, 3000) + (p.text.length > 3000 ? '…' : ''))));
     });
     const left = A.P.filter(waiting), nq = A.Q.filter(unanswered).length, nt = left.filter(function (p) { return p.at; }).length, b = left.length ? batch() : null;
     const big = h('textarea', { rows: 6, value: S.pasted.all || '', placeholder: 'Geminiの回答をここに貼る（いくつ続けて貼ってもかまいません）', 'aria-label': 'Geminiの回答（まとめて）', oninput: function (e) { S.pasted.all = e.target.value; } });
@@ -1971,11 +1978,12 @@ const VIEWS = {
     const whole = [h('h3', {}, 'まとめて渡す'), !b ? h('p', {}, 'すべて取り込みました。下の「人が確かめるもの」を見てください。') : [
       h('p', {}, h('b', {}, '残り：' + [nq ? '質問' + nq + '問' : '', nt ? '条件表の下書き' + nt + '件' : ''].filter(Boolean).join('、')), h('span', { cls: 'sub' }, '　今回渡すのは' + [b.qs ? '質問' + b.qs + '問' : '', b.tables ? '条件表の下書き' + b.tables + '件' : ''].filter(Boolean).join('、') + '（' + b.text.length.toLocaleString() + '字）')),
       env.gemini ? h('div', { cls: 'row' }, btn('残りを全部Geminiに送る', sendAll, 'main'), h('span', { cls: 'sub' }, left.length + '回に分けて、自動で送って取り込みます。')) : null,
-      h('ol', {}, h('li', {}, '渡す文をファイルに保存し、Geminiの新しいチャットに添付して「ファイルの指示どおりに答えて」と送ります。'), h('li', {}, '回答を丸ごとコピーして下の欄に貼り、「取り込む」を押します。'), h('li', {}, '途中で切れても、届いた分は取り込めます。残りがあれば、もう一度1から。渡す文は、残りの分だけになります。')),
+      h('ol', {}, h('li', {}, '渡す文をファイルに保存し、Geminiの新しいチャットに添付して「ファイルの指示どおりに答えて」と送ります。'), h('li', {}, '回答を丸ごとコピーして下の欄に貼り、「取り込む」を押します。ファイルに保存した回答は「ファイルから取り込む」で選びます。'), h('li', {}, '途中で切れても、届いた分は取り込めます。残りがあれば、もう一度1から。渡す文は、残りの分だけになります。')),
       h('div', { cls: 'row' }, btn('渡す文をファイルに保存する', function () { download('Geminiに渡す_' + fileName() + '.txt', batch().text); say('保存しました。Geminiに添付してください。ファイルができないときは「渡す文をコピー」を使ってください。'); }, env.gemini ? '' : 'main'),
         btn('渡す文をコピー', function () { return copy(batch().text).then(function () { say('コピーしました。Geminiに貼ってください。長くて貼れないときは、ファイルで渡してください。'); }); }), h('label', { cls: 'sub' }, '1回に渡す量 ', lot)),
       h('p', { cls: 'sub' }, 'Geminiが一度に読める量は、プランで違います。条文を読めていない回答や、根拠が原文にない回答が多いときは「約3万字ずつ」にしてください。')],
-      big, h('div', { cls: 'row' }, btn('取り込む', function () { S.pasted.all = big.value; const m = takeStep(big.value); draw(); say(m); }, 'main'))];
+      big, h('div', { cls: 'row' }, btn('取り込む', function () { S.pasted.all = big.value; const m = takeStep(big.value); draw(); say(m); }, 'main'),
+        fromFiles(function (t) { return takeStep(big.value + '\n' + t); }), h('span', { cls: 'sub' }, '回答を保存したファイル（.txt、.md、.json）を選びます。いくつでも一度に選べます。'))];
     const T = todo(), why = {}; T.forEach(function (x) { why[x.q.key] = x.why; });
     const card = function (q) {
       const a = S.ans[q.key], w = why[q.key], k = /^要再/.test(w || ''), by = a && !unanswered(q) && !w;
@@ -2078,6 +2086,16 @@ function download(name, t) { const u = URL.createObjectURL(new Blob([t], { type:
 function quote(t, word) { const i = word && word.length > 1 ? t.indexOf(word) : -1; return h('blockquote', { cls: 'law' }, i < 0 ? t : [t.slice(0, i), h('mark', {}, word), t.slice(i + word.length)]); }
 function table(head, rows, cls) { return h('div', { cls: cls || 'wide' }, h('table', {}, h('thead', {}, h('tr', {}, head.map(function (x) { return h('th', {}, x); }))), h('tbody', {}, rows.map(function (r) { return h('tr', {}, r.map(function (c) { return h('td', {}, c || ''); })); })))); }
 function copy(t) { return navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(t).catch(old) : Promise.resolve(old()); function old() { const a = h('textarea', { value: t }); document.body.append(a); a.select(); const ok = document.execCommand('copy'); a.remove(); if (!ok) throw new Error('コピーできませんでした。「渡す文を見る」から選んでコピーしてください。'); } }
+/** 「ファイルから取り込む」のボタン。選んだファイルを順につなぎ、fn に渡す。fn は知らせる文を返す */
+function fromFiles(fn) {
+  const file = h('input', { type: 'file', multiple: '', accept: '.txt,.md,.json,text/plain', 'aria-label': '回答のファイル', style: 'display:none', onchange: guard(async function () {
+    const who = S, a = A, L = Array.from(file.files), T = []; file.value = ''; if (!L.length) return;
+    for (const f of L) { const t = decodeText(new Uint8Array(await f.arrayBuffer())); if (t === null) throw new Error('「' + f.name + '」は文字だけのファイルではないため、取り込みませんでした。テキスト（.txt）で保存し直すか、回答をコピーして貼ってください。'); T.push(t); }
+    if (S !== who || A !== a) throw new Error('作業か条文が変わったので、取り込みませんでした。');
+    if (!T.join('').trim()) throw new Error('選んだファイルが空です。');
+    const m = fn(T.join('\n')); draw(); say(m); }) });
+  return [btn('ファイルから取り込む', function () { file.click(); }), file];
+}
 /** 1回分の取込み。前と後を段階に残す。まとめて貼る欄は、取り込めたら空にする */
 function takeStep(text, only) { record('AIの回答を取り込む前'); const m = take(text, only); if (!only) S.pasted.all = ''; record('AIの回答を取り込んだ'); return m; }
 /** 貼られた回答を取り込む。only は1つずつ渡したときの渡す文。なければ、残り全部への回答として扱う */
