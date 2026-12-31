@@ -73,9 +73,12 @@ const JOSHI = /^[及並又若、にのをがではとへもか]/;
 const ERA = '〔(?:明|大|昭|平|令)[^〔〕]*〕', NUMHEAD = '(?:第\\d+(?:条|項|号)|\\d+ |\\(\\d+\\))';
 const HIST1 = new RegExp('^(' + NUMHEAD + '[^。]*削除) *' + ERA + '$'), HIST2 = new RegExp('(^|[。）」]) *(?!' + NUMHEAD + ')(?:、?[^。「」〔〕]{0,60}(?:改正|追加|繰上げ?|繰下げ?|削除|全改|移動) *' + ERA + ')+$');
 function noHistory(l) { return l.replace(HIST1, '$1').replace(HIST2, '$1').trim(); }
+/** 例規集の画面で条文の下に出る、引用へのリンクだけの行「[条例第39条] [第42条]」 */
+const LINKS = /^(?:[\[［](?=[^\[\]［］]*(?:第\d+[条項号]|別表|様式|附則))[^\[\]［］]*[\]］] *)+$/;
 function parseDoc(d) {
   const arts = []; let art = null, para = null, item = null, zone = '', pendingCap = '', fu = 0, lastNo = 0;
-  const lines = norm(d.text).split('\n').map(function (l) { return noHistory(l.trim()); }).filter(Boolean);
+  const lines = norm(d.text).split('\n').map(function (l) { return noHistory(l.trim()); }).filter(function (l) { return l && !LINKS.test(l); });
+  for (let i = lines.length - 2; i >= 0; i--) if (/^第\d+条(?:の\d+)* *(?:から|乃至)$/.test(lines[i]) && /^第\d+条(?:の\d+)*(?:まで)? +削除。?$/.test(lines[i + 1])) lines.splice(i, 2, lines[i] + lines[i + 1]);          // 「第15条から／第18条まで　削除」
   // 例規集のページ末尾の一覧（見出しだけの行が続く）は読まない
   const isHead = function (l) { return /^(?:第\d+(?:編|章|節|款|目)(?:の\d+)*(?: [^。]*)?|第\d+(?:条|項)(?:の\d+)*(?: ?（.*）| .{0,40})?|第\d+号様式.*|(?:附 ?則|別表|別記|様式).*|（[^（）]*）|沿革|本則|読み上げる)$/.test(l); };
   const tail = lines.findIndex(function (l) { return /^(?:体系|沿革)情報$/.test(l); });
@@ -174,6 +177,7 @@ function parseDoc(d) {
       item = { n: n, text: m[3] }; para.items.push(item); if (para.lines) para.lines.push(l); return;
     }
     if (para && !para.lines && (!item || item.maru) && (m = l.match(/^([①-⑳]) *(.*)$/))) { item = { n: m[1].charCodeAt(0) - 0x245f, text: m[2], maru: true }; para.items.push(item); return; }
+    if (item && !para.lines && /^[^ 。、]{2,20}$/.test(item.text) && /用語の(?:意義|定義)/.test(para.text)) item.text += ' ';          // 定義する語だけの行。本文とつなげて1語にしない
     if (para) { if (para.lines) { para.lines.push(l); l = ' ' + l; } cat(item || para, l); }
   });
   arts.forEach(function (a) { a.full = a.caption + a.paras.map(paraText).join(''); });
@@ -195,7 +199,8 @@ function definitions(doc) {
   doc.units.forEach(function (u, ui) {
     const t = paraText(u.para), re = /以下((?:この|次)[^「」。（）]{1,20}?において|[^「」。（）]{0,15}?)((?:「[^」]+」(?:又は|及び)?)+)(?:と総称する|という)/g; let m;
     while ((m = re.exec(t))) m[2].match(/「[^」]+」/g).forEach(function (q) {
-      out.push({ term: q.slice(1, -1), at: u.at, ui: ui, pos: m.index, before: t.slice(0, m.index), how: '略称', len: m[0].length, scope: m[1], local: /(?:この|次)(?:条|項|号|章|節|款|編|表)/.test(m[1]) });
+      const scope = m[1].replace(/(?<![一-龠])本(?=条(?!例)|項|号)/g, 'この');
+      out.push({ term: q.slice(1, -1), at: u.at, ui: ui, pos: m.index, before: t.slice(0, m.index), how: '略称', len: m[0].length, scope: scope, local: /(?:この|次)(?:条|項|号|章|節|款|編|表)/.test(scope) });
     });
     if (/用語の(意義|定義)/.test(u.para.text)) u.para.items.forEach(function (i) {
       const s = i.text.match(/^([^ 。]{2,30}) +(.+)$/);
@@ -236,7 +241,8 @@ function aliasMap(doc, defs, docs) {
     const id = target(d.before); if (!id) return;
     if (/^附則/.test(d.at)) { if (!map[d.term]) map[d.term] = '外部'; return; }
     const has = scopeOf(doc, doc.units[d.ui], d.scope);
-    if (has) doc.scoped.push({ term: d.term, id: id, has: has }); else if (!d.local || !map[d.term]) { map[d.term] = id; derive(d.term); }
+    const i = openParen(d.before);
+    if (has) doc.scoped.push({ term: d.term, id: id, has: has, u: doc.units[d.ui], pos: d.pos, law: id === '外部' ? lawName(d.before.slice(0, i)) : '' }); else if (!d.local || !map[d.term]) { map[d.term] = id; derive(d.term); }
   });
   // 「以下」のない「（…。第4条第2項において「令」という。）」。定義語の点検には入れず、結びつきだけに使う
   doc.units.forEach(function (u) {
@@ -247,12 +253,14 @@ function aliasMap(doc, defs, docs) {
 }
 
 // ───────── 3. 引用の抽出 ─────────
+/** 「第」や「条」の脱字：法三十九条の五、第29中「 */
+const NODAI = '(?<=法|令|条例|規則)(?:\\d+|' + KN + ')条(?!例)(?:の(?:\\d+|' + KN + '))*', NOJO = /(?<!別表|別表 |様式|別記)第(\d+(?:の\d+)*)(?=中「)/, NODAI_END = new RegExp(NODAI + '$');
 const LAWEND = new RegExp('(?:' + HOU + ')$'), SELF = new RegExp('(?:この|当該|(?<![一-龠])本)(?:' + HOU + ')$'), SAME = new RegExp('(?<![一-龠])同(' + HOU + ')$');
 /** 「法」「条例」のように、文書の種類の名前だけの語 */
 const BARE = new RegExp('^(?:' + HOU + ')$'), LAWNO = /^（(?:明治|大正|昭和|平成|令和)/;
 /** 何を指すか定義で決まる呼び名。直前が区切りや助詞のときだけ略称とみなす（「に関する政令」などは、正式名称の末尾） */
 const SHORT = '(?:法|令|政令|省令|府令|内閣府令|条例|規則|規程|要綱|要領)', ISSHORT = new RegExp('^' + SHORT + '$');
-const UNDEF = new RegExp('(?:^|[、。（）「」・ 　：]|及び|又は|若しくは|並びに|[はがをにでとのてりらばしもや])(' + SHORT + ')$');
+const UNDEF = new RegExp('(?:^|[、。（）「」・ 　：]|及び|又は|若しくは|並びに|および|または|もしくは|ならびに|[はがをにでとのてりらばしもや])(' + SHORT + ')$');
 /** 引用の直前にある文書名を、登録した文書（id）・外部・行き先不明（unknown）・なし に分ける */
 /** 末尾の（…）を外す。引用のたびに前の全文へ正規表現を当てると遅いので、後ろから括弧を数える */
 function dropTail(t) {
@@ -262,7 +270,7 @@ function dropTail(t) {
 }
 function whose(pre, names, alias) {
   if (/[ 　]/.test(pre.slice(-1))) pre = pre.replace(/[ 　]+$/, '');          // 「甲法（…） 第10条」
-  const q = dropTail(pre), end = q.slice(-20), hit = function (t) { return names.filter(function (n) { return t.slice(-n.length) === n && (n.length > 8 || !/[一-龠々ァ-ヶー]/.test(t.slice(0, -n.length).slice(-1))) && !(BARE.test(n) && /関する$/.test(t.slice(-n.length - 3, -n.length))); })[0]; };
+  const q = dropTail(pre), end = q.slice(-20), hit = function (t) { return names.filter(function (n) { return t.slice(-n.length) === n && (n.length > 8 || !/[一-龠々ァ-ヶー]/.test(t.slice(0, -n.length).slice(-1))) && !((BARE.test(n) || /^(?:法|条例)施行(?:令|規則)$/.test(n)) && /関する$/.test(t.slice(-n.length - 3, -n.length))); })[0]; };
   // 「…条例（平成4年条例第5号）」の条例は、番号の付いた正式名称の末尾。略称の「条例」ではない
   const full = hit(q), nm = hit(pre) || (full && !(BARE.test(full) && LAWNO.test(pre.slice(q.length))) ? full : undefined); if (nm) return { id: alias[nm], name: nm };
   const s = end.match(SAME);                                                                  // 同条例・同規則：直前に出てきた、同じ種類の文書
@@ -279,11 +287,12 @@ function whose(pre, names, alias) {
 }
 /** 引用の直前の文から、法令の名前だけを切り出す。取れなければ空 */
 function lawName(t) {
-  const n = dropTail(t.replace(/[ 　]+$/, '')).slice(-120).match(/[^、。（）「」 　：]*$/)[0].replace(/^.*(?:第\d+(?:条|項|号|編|章|節|款|目)(?:の\d+)*|により|に基づき|に基づく|において|に規定する|又は|若しくは|(?<=[一-龠])(?:は|が)|(?<=法|法律|令)(?:及び|並びに)|準用する|適用する|(?:適用|準用)される|とされる|についての?|投票に|(?:廃止|改正)前の|規定並びに)/, '').replace(/^(?:まで|及び|並びに|と|や|の|も|で|に)+/, '');
+  const s = dropTail(t.replace(/[ 　]+$/, '')).slice(-120);          // 「甲市職員の勤務時間、休日、休暇等に関する条例」は、読点も名前のうち
+  const n = (s.match(/(?:[^、。（）「」 　：の]{1,10}[市区町村都道府県])?[一-龠]{0,4}職員の[一-龠]{1,8}(?:、[一-龠]{1,8})+等に関する(?:条例|規則|規程)(?:施行規則)?$/) || s.match(/[^、。（）「」 　：]*$/))[0].replace(/^.*(?:第\d+(?:条|項|号|編|章|節|款|目)(?:の\d+)*|により|に基づき|に基づく|において|に規定する|又は|若しくは|または|もしくは|場合における|(?<=[一-龠])(?:は|が)|(?<=法|法律|令)(?:及び|並びに|および|ならびに)|準用する|適用する|(?:適用|準用)される|とされる|についての?|投票に|(?:廃止|改正)前の|規定並びに)/, '').replace(/^(?:まで|及び|並びに|および|ならびに|と|や|の|も|で|に)+/, '');
   return LAWEND.test(n) ? n : '';
 }
 // 並びの間に入ってもよい語。「（…）」は先に外す。イ・(1) は号の細目
-const CONNECT = /^(?:、|及び|又は|若しくは|並びに|から|まで|・|本文|ただし書|前段|後段|各号|各項|の規定|第\d+(?:編|章|節|款|目)(?:の\d+)*|[イロハニホヘトチリヌルヲワカヨタレソツネ](?![ァ-ヶー])|\(\d+\))+$/;
+const CONNECT = /^(?:、|及び|又は|若しくは|並びに|および|または|もしくは|ならびに|から|まで|・|本文|ただし書|前段|後段|各号|各項|の規定|第\d+(?:編|章|節|款|目)(?:の\d+)*|[イロハニホヘトチリヌルヲワカヨタレソツネ](?![ァ-ヶー])|\(\d+\))+$/;
 /** 別表の行の見出し「甲法（昭和22年法律第1号）」。後に文が続く法令名（「甲法（…）第5条」）は見出しにしない */
 const ROWLAW = new RegExp('(^| )([^ 。（）「」]*(?:' + HOU + '))（(?:明治|大正|昭和|平成|令和)[^（）。]{1,30}第\\d+号(?:。[^（）]*)?）(?= |$)', 'g');
 /** 「甲法第2章第4節（第3款を除く。）、」のように、章などの並びの前にある文。章などがなければ null */
@@ -297,7 +306,7 @@ function beforeChapters(pre) {
   return found ? t : null;
 }
 /** 引用先の文書を、前の引用から引き継ぐ */
-function from(r, x) { r.docId = x.docId; r.name = x.name; r.law = x.law; if (x.unknown) { r.unknown = x.unknown; r.undef = x.undef; } }
+function from(r, x) { r.docId = x.docId; r.name = x.name; r.law = x.law; r.def = x.def; if (x.unknown) { r.unknown = x.unknown; r.undef = x.undef; } }
 function lost(r, term) { r.undef = term; r.unknown = '「' + term + '」の定義が見当たりません'; }
 /** 文書の引用。点検のあいだは何度も使うので覚えておく */
 function refsOf(d) { return d.refs || (d.refs = references(d, d.alias)); }
@@ -313,6 +322,9 @@ function references(doc, alias) {
     const local = (doc.scoped || []).filter(function (s) { return s.has(u); }), al = local.length ? local.reduce(function (o, s) { o[s.term] = s.id; return o; }, Object.assign({}, alias)) : alias, names = local.length ? sorted(al) : all;
     const parts = [{ t: u.para.text, s: '' }].concat(u.para.items.map(function (i) { return { t: i.text, s: gName(i.n) }; }));
     let row = null;          // 別表・様式の、直前の行の法令名
+    // 別表は項ごとに「法」などを定義し直すので、引用の直前の定義を使う
+    const redef = u.para.lines ? local.filter(function (s) { return s.u === u; }) : [], cur = {}; let di = 0, base = 0;
+    redef.slice().reverse().forEach(function (s) { al[s.term] = alias[s.term] || s.id; });
     parts.forEach(function (p) {
       const rows = []; let h; if (!u.art && u.para.lines) while ((h = ROWLAW.exec(p.t))) rows.push({ name: h[2], end: h.index + h[0].length });
       const re = /(?:(第)(\d+)条((?:の\d+)*)(?:条(?=第\d))?|(前条|次条|同条(?![例約])))?(?:第(\d+)項|(前項|次項|同項))?(?:第(\d+)号((?:の\d+(?![\d分日人]))*))?/g;
@@ -321,6 +333,7 @@ function references(doc, alias) {
       const skip = function (m) { last = { skip: true }; if (m[2] || m[4]) lastArt = last; if (m[5] || /(?:（[^（）]{1,3}）|[\d類](?:の\d+)*の)項$/.test(p.t.slice(0, m.index))) lastPara = last; lastEnd = m.index + m[0].length; };
       while ((m = re.exec(p.t))) {
         if (!m[0]) { re.lastIndex++; continue; }
+        for (; di < redef.length && redef[di].pos < base + m.index; di++) { const s = redef[di]; al[s.term] = s.id; cur[s.term] = s; }
         for (; scan < m.index; scan++) {          // 「 」の中の括弧は、対応が取れないことがあるので数えない
           const c = p.t[scan]; if (c === '「') quote++; else if (c === '」') quote--; else if (quote > 0) continue;
           else if (c === '（') stack.push({ last: last, end: lastEnd, at: scan }); else if (c === '）' && stack.length) { const s = stack.pop(); last = s.last; lastEnd = s.end; }
@@ -329,8 +342,10 @@ function references(doc, alias) {
         if (quote > 0) continue;                                                                                       // 「 」の中は、読替えの語など。この文書の引用ではない
         const kitei = gap !== null && gap.indexOf('の規定') >= 0;          // 「第3条の規定並びに第6条」の第6条は、前の引用と並ぶとは限らない
         const bare = !m[2] && !m[4] && !m[5] && !m[6], linked = last && gap !== null && (gap === '' || CONNECT.test(gap) && !(kitei && (m[2] || m[4])) || !m[2] && !m[4] && !m[6] && /^(?:まで|本文|ただし書|前段|後段|各号|各項|の規定)*（(?:ただし、|うち)?$/.test(gap));      // 第2条第1項（第3号を除く。）
-        if (linked && last.skip || /(?:附則|別[紙添記]|付録|別表(?: *第?\d+)?(?:の\d+)*の?|改正前の(?:[^、。「」（）]{0,12}の)?|旧|第[\d一二三四五六七八九十百]+の[\d一二三四五六七八九十百]+)$/.test(pre.slice(-40))) { skip(m); continue; }     // 附則第2項・別表第1第2項
+        if (linked && last.skip && !/^[前次]/.test(m[0]) || /(?:附則|別[紙添記]|付録|別表(?: *第?\d+)?(?:の\d+)*の?|改正前の(?:[^、。「」（）]{0,12}の)?|備考|旧|第[\d一二三四五六七八九十百]+の[\d一二三四五六七八九十百]+)$/.test(pre.slice(-40))) { skip(m); continue; }     // 附則第2項・別表第1第2項
         if (!m[2] && !m[4] && !m[5] && !m[6] && /表の$/.test(pre.slice(-2))) { skip(m); continue; }          // 「第1条の表の第2号」は、表の番号
+        // 脱字のある条に続く項・号と「同条」は、どの条のものか決まらない（脱字そのものは別に知らせる）
+        if (!m[2] && NODAI_END.test(pre.slice(-30)) || m[4] === '同条' && lastArt && NOJO.test(p.t.slice(lastArt.end, m.index))) { skip(m); continue; }
         const r = { at: u.at + p.s, raw: m[0], docId: doc.id, para: m[5] ? +m[5] : null, item: m[7] ? (m[8] ? m[7] + m[8] : +m[7]) : null, end: m.index + m[0].length, text: p.t };
         if (bare && !linked && /[一-龠々A-Za-z]$/.test(pre.slice(-1)) && !/(?:本条|本項|各号|当該|中)$/.test(pre.slice(-4))) { skip(m); continue; }           // 平成12年規則第21号・環総第123号・様式第1号
         if (bare && /^(?:様式|(?![及又並若中該関以但掲所規前後列本])[一-龠])/.test(post)) continue;                             // 第1号様式・第1号被保険者
@@ -340,10 +355,11 @@ function references(doc, alias) {
         const top = stack[stack.length - 1], P = top && top.last, inner = !m[2] && !m[4] && !m[6] && !!(m[5] || m[7]) && !!P && !!P.key && (last === P || !!last && last.paren === top);
         if (abs) {
           const ch = /（(?!以下)[^（）]{0,6}$/.test(pre.slice(-9)) && pre.match(/^(.*?)(?:第\d+(?:編|章|節|款|目)(?:の\d+)*)+（(?!以下)[^（）]{0,6}$/), lw = /（(?:明治|大正|昭和|平成|令和)[^（）]{1,14}第\d+号。[^（）]{0,40}$/.test(pre.slice(-70)) && pre.match(/^(.*)（(?:明治|大正|昭和|平成|令和)[^（）]{1,14}第\d+号。[^（）]{0,40}$/), bc = beforeChapters(pre),
-            found = whose(pre, names, al) || (ch ? whose(ch[1], names, al) : null) || (bc !== null ? whose(bc, names, al) : null) || (lw && /^(?:(?!において)[^（）。])*(?:を除く|に限る)/.test(post) ? whose(lw[1], names, al) : null);          // 「甲法（平成3年法律第77号。第3条を除く。）」          // 法第2章第1節（第3条の7を除く。）
+            cb = ch ? beforeChapters(ch[1]) : null,
+            found = whose(pre, names, al) || (ch ? whose(ch[1], names, al) : null) || (cb !== null ? whose(cb, names, al) : null) || (bc !== null ? whose(bc, names, al) : null) || (lw && /^(?:(?!において)[^（）。])*(?:を除く|に限る)/.test(post) ? whose(lw[1], names, al) : null);          // 「甲法（平成3年法律第77号。第3条を除く。）」          // 法第2章第1節（第3条の7を除く。）
           // 別表の行の下の「この法律」「この政令」は、行の法令。種類の違う呼び名（この条例など）は、この文書
           const here = row && found && found.self && /この(法律|政令)(?:第\d+(?:編|章|節|款|目)(?:の\d+)*)*(?:、|及び|並びに|（(?!以下)[^（）]{0,6})?$/.exec(pre.slice(-40)), w = here && (here[1] === '法律' ? /(?:法|法律)$/ : /令$/).test(row) ? null : found;
-          if (w && w.self) r.docId = doc.id; else if (w) { r.docId = w.id; r.name = w.name; r.law = w.law; if (w.unknown) lost(r, w.unknown); }
+          if (w && w.self) r.docId = doc.id; else if (w) { r.docId = w.id; r.name = w.name; r.law = w.law; if (w.unknown) lost(r, w.unknown); else if (cur[w.name]) r.def = cur[w.name].law; }
           else {
             const key = m[2] + m[3], P = last && !last.skip && last.docId !== doc.id && (doc.peers || {})[last.docId], own = doc.index[key] !== undefined, theirs = function () { return exists(doc.peers, { docId: last.docId, key: key }); };          // 読み取りが疑わしい文書は、下で「ある」とみなす
             const paren = !!last && !last.skip && last.docId !== doc.id && /^(?:[イロハニホヘトチリヌルヲ]|\(\d+\))*（(?!以下)[^（）]{0,6}$/.test(gap);          // 法第5条第1項（第8条において準用する場合を含む。）。括弧の前に号の細目があることもある
@@ -357,7 +373,7 @@ function references(doc, alias) {
           }
           if (!w && !linked && u.art && u.art.zone && !/^附則/.test(u.art.zone)) { skip(m); continue; }
           r.key = m[2] + m[3];
-        } else if (m[4] === '同条') { if (!lastArt || lastArt.skip) { skip(m); continue; } from(r, lastArt); r.key = lastArt.key;
+        } else if (m[4] === '同条') { if (!lastArt || !lastArt.key) { skip(m); continue; } from(r, lastArt); r.key = lastArt.key;
         } else if (m[4]) {
           if (!u.art || u.art.zone) { continue; }
           const i = doc.index[u.art.key] + (m[4] === '前条' ? -1 : 1);
@@ -366,7 +382,7 @@ function references(doc, alias) {
           // 「第15条第3項の規定は、前項本文の場合において準用する。この場合において、同項中」の同項は、準用される第15条第3項
           const k = /の規定は、[^。]*準用する。この場合において、[^。]*$/.exec(pre), y = k && refs.filter(function (q) { return q.u === u && q.text === p.t && q.end === k.index && q.para; })[0];
           const x = y && lastPara && /^(?:前|次)項/.test(lastPara.raw) && lastPara.start < pre.lastIndexOf('この場合において') ? y : lastPara;
-          if (!x || x.skip) { skip(m); continue; } from(r, x); r.key = x.key; r.para = x.para;
+          if (!x || !x.key) { skip(m); continue; } from(r, x); r.key = x.key; r.para = x.para;
         } else if (m[6]) {
           if (!u.art || u.art.zone) continue;
           r.key = u.art.key; r.para = u.para.n + (m[6] === '前項' ? -1 : 1); if (!r.para) r.bad = 'この項より前に項がありません（項番号の読み取り漏れのこともあります）';
@@ -390,11 +406,14 @@ function references(doc, alias) {
           from(r, last); r.key = last.key; if (!r.para) r.para = last.para;
         } else { if (!u.art || u.art.zone) continue; r.key = u.art.key; if (!r.para) r.para = u.para.n; r.local = true; }
         r.label = (r.name || '') + (r.key ? aName(r.key) : '') + (r.para && (r.para > 1 || m[5] || m[6]) ? '第' + r.para + '項' : '') + (r.item ? gName(r.item) : '');
-        r.explicitPara = !!m[5]; r.u = u; r.start = m.index; r.unitZone = u.art ? u.art.zone : u.at; r.group = linked && last.group ? last.group.concat([r]) : [r]; r.range = !!linked && (/から/.test(gap) || !!last.range);          // 「第2条及び第3条の規定」のように並ぶ引用
-        refs.push(r); last = r; lastEnd = r.end; if (m[2] || m[4]) lastArt = r; if (r.para && !r.local || m[5]) lastPara = r;
+        r.explicitPara = !!m[5]; r.u = u; r.start = m.index; r.unitZone = u.art ? u.art.zone : u.at; r.group = linked && last.group ? last.group.concat([r]) : [r]; r.range = !!linked && (/から/.test(gap) || !!last.range); r.implicit = !!linked && !!(last.local || last.implicit);          // 「第2条及び第3条の規定」のように並ぶ引用
+        refs.push(r); last = r; lastEnd = r.end; if (m[2] || m[4]) lastArt = r; if (r.para && !r.local && !r.implicit || m[5]) lastPara = r;          // 「第1号及び第2号」は、後の「同項」の先にならない
       }
+      base += p.t.length;
     });
   });
+  // 未登録の法令を項ごとの略称で引いたものは、正式な法令名で引いたものと同じ形にする
+  refs.forEach(function (r) { if (r.docId === '外部' && r.def) { r.law = r.def; delete r.name; } });
   return refs;
 }
 
@@ -413,16 +432,27 @@ function claimedWords(r) {
   while ((m = re.exec(phrase))) {
     const next = phrase.charAt(m.index + m[0].length);
     const rest = tail[1].slice(m.index + m[0].length);          // 直後が条の番号なら文書名、「により〜に」なら述語の相手で、どちらも引用先の中身ではない
-    if (/^第\d/.test(rest) || /により|に基づき/.test(tail[0].slice(0, -tail[1].length)) && /^に/.test(rest)) continue;
+    if (/^第?\d/.test(rest) || /により|に基づき/.test(tail[0].slice(0, -tail[1].length)) && /^に/.test(rest)) continue;
     if (/[しすさべ]/.test(next) || (next === '' && /^[しすさべ]/.test(tail[1].slice(phrase.length)))) continue;   // 「算出した」など動作を表す語
-    const w = m[0].replace(/[及並又若]$/, ''); if (w.length > 1 && !stop.test(w) && !aside.test(w) && !/[ァ-ヶー]/.test(phrase.charAt(m.index - 1))) out.push(w);
+    let w = m[0].replace(/[及並又若]$/, '').replace(/^[各旧](?=[一-龠々]{2})/, '');          // 「各納期限」「旧所在地」は、後ろの語で確かめる
+    if (/^の項/.test(rest)) w = w.replace(/^表(?=[一-龠々]{2})/, '');          // 「第3条の表配置の項」
+    const kana = phrase.slice(0, m.index);          // 「し尿」「しゅん工」のような交ぜ書きの語は、かなから通して確かめる
+    // 「上下水道事業管理者（以下「管理者」という。）」は、ここで定義する名前
+    if (m.index + m[0].length === tail[1].length && /^（以下[^（）「」]{0,10}「/.test(r.text.slice(r.end + tail[0].length))) continue;
+    if (w.length > 1 && !stop.test(w) && !aside.test(w) && !/[ァ-ヶー]/.test(phrase.charAt(m.index - 1))) out.push(/^[ぁ-ん]{1,3}$/.test(kana) ? kana + w : w);
   }
   return out;
 }
 /** 語 w が文章 body にあるか。長い語は、頭と末尾の2字ずつでもよい。「命令」「認定」は動詞の形でもよく、「等」「業」などは外しても確かめる */
 function said(body, w) {
+  const big = function (t) { return t.replace(/[ゃゅょっ]/g, function (c) { return 'やゆよつ'.charAt('ゃゅょっ'.indexOf(c)); }); }; body = big(body); w = big(w);          // 「しゅん工」と「しゆん工」
   const has = function (v) { return body.indexOf(v) >= 0 || body.indexOf(v.slice(0, 2)) >= 0 && (w.length <= 4 || body.indexOf(v.slice(-2)) >= 0); }, verb = { 命令: /命[ずじぜ]/, 認定: /認め/ }[w];          // 外した後も、長さは元の語で数える
-  return has(w) || has(w.replace(/(?<=[一-龠々]{2})(?:等|業|者|証|書)$/, '')) || !!verb && verb.test(body);
+  return has(w) || has(w.replace(/^[ぁ-ん]+/, '')) || has(w.replace(/(?<=[一-龠々]{2})(?:等|業|者|証|書|制)$/, '')) || !!verb && verb.test(body);
+}
+/** 引用先が「別表に掲げる額」のように委ねている別表の文章 */
+function annexed(D, body) {
+  const m = body.match(/別表(?:第\d+)?(?=[^。]{0,20}?(?:に掲げる|に定める|のとおり|による))/g);
+  return !m ? '' : D.units.filter(function (u) { return /^別表/.test(u.at) && m.some(function (x) { return x === '別表' || u.at === x.replace('第', ''); }); }).map(function (u) { return paraText(u.para); }).join('\n');
 }
 /** 引用された項の文章。「前項の請求」のように前の項を受けていれば、その項も読む */
 function paraWith(a, n) {
@@ -482,6 +512,9 @@ function totsugo(input) {
     d.units.forEach(function (u) {
       const t = paraText(u.para), re = new RegExp('第\\d+条(?:の\\d+)+条(?=第|の|に|[、。])|(?<!別表|別表 |様式|別記)第(?:\\d+|' + KN + ')の(?:\\d+|' + KN + ')(?=第\\d+項)', 'g'); let m;
       if (d.arts.length) while ((m = re.exec(t))) { const fix = /条$/.test(m[0]) ? m[0].slice(0, -1) : arabic(m[0]).replace(/^第(\d+)/, '第$1条'); add('誤り', u.at, '条番号', m[0], /条$/.test(m[0]) ? '枝番号の後に、余分な「条」があります' : '「条」が抜けています', fix); }
+      const dai = new RegExp(NODAI + '(?=第\\d+[項号]|の規定|に規定)', 'g'), jo = new RegExp(NOJO.source, 'g');
+      if (d.arts.length) while ((m = dai.exec(t))) add('誤り', u.at, '条番号', m[0], '「第」が抜けています', '第' + arabic(m[0]));
+      if (d.arts.length) while ((m = jo.exec(t))) if (d.index[m[1]] !== undefined) add('誤り', u.at, '条番号', m[0], '「条」が抜けています', aName(m[1]));
     });
     // 規則A: 条番号の欠け・重複
     d.arts.forEach(function (a, i) {
@@ -529,8 +562,12 @@ function totsugo(input) {
       let side = r.group;          // 「第20条第2項において準用する第6条の6の規定による準備書説明会」の語は、準用する側の第20条にあってもよい
       if (/準用する[^、。（）「」]{0,30}$/.test(r.text.slice(Math.max(0, r.start - 40), r.start))) { const q = R[ri - 1]; if (!q || q.text !== r.text || q.at !== r.at || !/^[^、。（）「」]{0,20}準用する[^、。（）「」]{0,30}$/.test(r.text.slice(q.end, r.start))) return; side = side.concat(q.group.map(function (g) { return { docId: g.docId, key: g.key }; })); }
       const bodies = side.map(function (g) { const D = byId[g.docId], b = D && D.arts[D.index[g.key]]; return !b ? '' : (g.para && b.paras[g.para - 1] ? b.caption + paraWith(b, g.para) : b.full); });
-      if (side.some(function (g) { return g.docId === '外部'; })) return; const body = bodies.join('\n') + '\n' + noOkuri(bodies.join('\n'));
-      const words = claimedWords(r), miss = words.filter(function (w) { return !said(body, w); }), elsewhere = [];
+      if (side.some(function (g) { return g.docId === '外部'; })) return;
+      side.forEach(function (g, k) { const x = annexed(byId[g.docId], bodies[k]); if (x) bodies.push(x); });
+      const body = bodies.join('\n') + '\n' + noOkuri(bodies.join('\n'));
+      // 引用元だけで定義した略称は、ほかの文書の引用先には出てこない
+      const localOnly = function (w) { return T !== d && !d.alias[w] && d.defs.some(function (x) { return x.term === w; }) && !T.defs.some(function (x) { return x.term === w; }); };
+      const words = claimedWords(r).filter(function (w) { return !localOnly(w); }), miss = words.filter(function (w) { return !said(body, w); }), elsewhere = [];
       /** 引用した項（号があれば柱書とその号）だけの文章。paraWith で足す前の項は含めない */
       const narrow = function () { return side.map(function (g) { const D = byId[g.docId], b = D && D.arts[D.index[g.key]]; return !b ? '' : b.caption + (g.para && b.paras[g.para - 1] ? [b.paras[g.para - 1]] : b.paras).map(function (q) { return !g.item ? paraText(q) : q.text + q.items.filter(function (i) { return i.n === g.item; }).map(function (i) { return i.text; }).join(''); }).join(''); }).join('\n'); };
       if (r.item) {          // 号を引く引用の語は、柱書とその号で確かめる。ほかの号にある語は、号の番号の取り違えかもしれない
@@ -582,10 +619,15 @@ function totsugo(input) {
     // 規則H: 旧版との定義の差
     const old = byId[d.prev];
     if (old) d.defs.forEach(function (x) {
-      const y = old.defs.filter(function (z) { return z.term === x.term; })[0]; if (!y) return;
-      const A = listed(y.before), B = listed(x.before);
-      const has = function (L, w) { return L.some(function (v) { return v.indexOf(w) >= 0 || w.indexOf(v) >= 0; }); };
-      const lost = A.filter(function (w) { return !has(B, w); }), got = B.filter(function (w) { return !has(A, w); });
+      const B = listed(x.before);
+      // 同じ語を2か所で定義していることがあるので、差の小さい定義と比べる
+      const diffs = old.defs.filter(function (y) { return y.term === x.term; }).map(function (y) {
+        const c = defDiff(listed(y.before), B);
+        // 旧版ではここで定義していた別の語を、新版が語だけで引いていれば、その中身は外れていない
+        c[0] = c[0].filter(function (w) { return !old.defs.some(function (z) { return z.term !== x.term && x.before.indexOf(z.term) >= 0 && y.before.indexOf('「' + z.term + '」') >= 0 && listed(z.before).some(function (v) { return v.indexOf(w) >= 0; }); }); });
+        return c;
+      }).sort(function (p, q) { return p[0].length + p[1].length - q[0].length - q[1].length; });
+      if (!diffs.length) return; const lost = diffs[0][0], got = diffs[0][1];
       if (lost.length || got.length) add('要確認', x.at, '定義の変更', '「' + x.term + '」', (lost.length ? '旧版から外れた: ' + lost.join('、') + '。' : '') + (got.length ? '新しく入った: ' + got.join('、') + '。' : ''), lost.length ? 'この語を使う各条で、外れたものの扱いを確認' : '');
     });
   });
@@ -685,36 +727,53 @@ function checkMoved(d, byId, add, moves) {
 }
 // ───────── 規則J: 別表・様式の番号 ─────────
 /** 「様式第4号から様式第7号まで」の間の番号も、引用している */
-function spread(t) { return t.replace(/(別表|様式) *第?(\d+)号? *から *(?:別記 *)?(?:\1)? *第?(\d+)号?まで/g, function (x, k, a, b) { const o = []; if (b - a < 1 || b - a > 100) return x; for (let n = +a; n <= +b; n++) o.push(k + n); return o.join('、'); }); }
+function spread(t) { return t.replace(new RegExp('様式 *(' + KN + ')(?![〇一二三四五六七八九十百式覧部般切定括連])', 'g'), function (x, n) { return '様式' + arabic(n); }).replace(/(別表|様式) *第?(\d+)号? *から *(?:別記 *)?(?:\1)? *第?(\d+)号?まで/g, function (x, k, a, b) { const o = []; if (b - a < 1 || b - a > 100) return x; for (let n = +a; n <= +b; n++) o.push(k + n); return o.join('、'); }); }
 function checkZones(d, byId, add) {
   const cited = refsOf(d).filter(function (r) { return r.docId === d.id && r.key; }), zoned = function (a) { return spread(a.full).replace(/(別表|様式) *第?(\d+)号?/g, '$1$2').replace(/第(\d+)号((?:の\d+)*)様式/g, '様式$1$2') + short.filter(function (x) { return a.full.indexOf(x[1]) >= 0; }).map(function (x) { return x[0]; }).join(); };
   // 「別表第2に定める資格基準表（以下「基準表」という。）」の後は、略称で引く
   const short = []; d.units.forEach(function (u) { const re = /(別表|様式)第?(\d+)号?[^、。「」（）]{0,30}（以下[^「」（）]{0,10}「([^」]+)」という/g, t = paraText(u.para); let m; while ((m = re.exec(t))) short.push([m[1] + m[2], m[3]]); });
   // 「第7条から第17条までの規定を準用する」は、間の条の別表も引いている
   const between = function (a) { const re = /第(\d+)条((?:の\d+)*)から第(\d+)条((?:の\d+)*)まで/g; let m, L = []; while ((m = re.exec(a.full))) { const i = d.index[m[1] + m[2]], j = d.index[m[3] + m[4]]; if (i < j) L = L.concat(d.arts.slice(i, j + 1)); } return L; };
-  const names = Object.keys(d.alias).sort(function (a, b) { return b.length - a.length; }), seen = {}, nums = { 別表: {}, 様式: {} };
+  const names = Object.keys(d.alias).sort(function (a, b) { return b.length - a.length; }), seen = {}, nums = { 別表: {}, 様式: {} }, every = {};          // every：番号のない「別表」で、全部の別表を引いた条
   d.units.forEach(function (u) {
-    const t = spread(paraText(u.para)), re = /(別表|様式) *第?(\d+)号?((?:の\d+(?!の?項|\d|の?\(\d+\)))*)|第(\d+)号((?:の\d+)*)(様式)((?:の\d+)*)|別表(?![第\d])/g; let m;
+    const t = spread(paraText(u.para)), re = /(別表|様式) *第?(\d+)号?((?:の\d+(?!の?項|\d|の?\(\d+\)))*)|第(\d+)号((?:の\d+)*)(様式)((?:の\d+)*)|別表(?![第\d])/g; let m, ext = -1, extKind;
     while ((m = re.exec(t))) {
-      let kind = m[1] || m[6] || '別表', no = m[2] || m[4], z = kind + (no || '') + (m[3] || '') + (m[5] || '') + (m[7] || ''); const pre = t.slice(0, m.index), w = whose(pre, names, d.alias), nm = w && w.name; if (w && w.id === '外部' || /(?:附則|同|この|前|次)$/.test(pre) || /^別表/.test(u.at) && z === '別表' || pre.split('「').length > pre.split('」').length) continue; const T = nm ? byId[w.id] : d;
+      let kind = m[1] || m[6] || '別表', no = m[2] || m[4], z = kind + (no || '') + (m[3] || '') + (m[5] || '') + (m[7] || ''); const pre = t.slice(0, m.index), w = whose(pre, names, d.alias), nm = w && w.name;
+      // 「施行規則第34号様式又は第34号の2様式」の後ろも、同じ法令の様式
+      const form = kind + (m[6] ? '号' : '');          // 「第N号様式」の並びに続くのは、同じ書き方のものだけ
+      if (w && w.id === '外部' || !w && form === extKind && /^(?:、|及び|又は|若しくは|並びに|から|まで)+$/.test(noParen(t.slice(ext, m.index)))) { ext = re.lastIndex; extKind = form; continue; }
+      if (/(?:附則|同|この|前|次)$/.test(pre) || /^別表/.test(u.at) && z === '別表' || pre.split('「').length > pre.split('」').length) continue; const T = nm ? byId[w.id] : d;
       if (!T) continue;
       if (kind === '別表' && no && !m[3] && /^の項/.test(t.slice(re.lastIndex)) && T.zones.indexOf('別表') >= 0 && !T.zones.some(function (x) { return /^別表\d/.test(x); })) { z = '別表'; no = ''; }          // 番号のない別表の「第2の項」は、行の番号
       if (T === d) { if (u.at !== z) seen[z] = 1; if (no) nums[kind][no] = u.at; }
       const has = T.zones.filter(function (x) { return x.indexOf(kind) === 0; });
-      if (has.length && has.indexOf(z) < 0) add('要確認', u.at, '別表・様式', (nm || '') + z, '入力した本文に' + z + 'がありません（番号の誤りか、貼り漏れ）', 'あるのは ' + has.join('、'));
+      if (T === d && z === '別表' && u.art && has.indexOf(z) < 0) has.forEach(function (x) { seen[x] = 1; every[u.art.key + ' ' + x] = 1; });
+      if (has.length && has.indexOf(z) < 0 && z !== '別表') add('要確認', u.at, '別表・様式', (nm || '') + z, '入力した本文に' + z + 'がありません（番号の誤りか、貼り漏れ）', 'あるのは ' + has.join('、'));
     }
     const rel = u.art === null && t.match(/^[（(]((?:第\d+条(?:の\d+)*[、及び]*)+)関係[）)]/);     // 「別表第1（第3条関係）」の行き先が、その別表を引用しているか
-    if (rel) rel[1].match(/\d+条(?:の\d+)*/g).forEach(function (k) { const a = d.arts[d.index[k.replace('条', '')]]; if (!a) add('誤り', u.at, '別表・様式', '第' + k + '関係', '第' + k + 'がありません'); else if (zoned(a).indexOf(u.at) < 0 && !(/準用|様式|例に/.test(a.full) && cited.filter(function (r) { return r.u.art === a; }).map(function (r) { return d.arts[d.index[r.key]]; }).concat(between(a)).some(function (x) { return x && zoned(x).indexOf(u.at) >= 0; }))) add('要確認', u.at, '別表・様式', '第' + k + '関係', '第' + k + 'は' + u.at + 'を引用していません'); });
+    if (rel) rel[1].match(/\d+条(?:の\d+)*/g).forEach(function (k) { const a = d.arts[d.index[k.replace('条', '')]]; if (!a) add('誤り', u.at, '別表・様式', '第' + k + '関係', '第' + k + 'がありません'); else if (!every[a.key + ' ' + u.at] && zoned(a).indexOf(u.at) < 0 && !(/準用|様式|例に/.test(a.full) && cited.filter(function (r) { return r.u.art === a; }).map(function (r) { return d.arts[d.index[r.key]]; }).concat(between(a)).some(function (x) { return x && zoned(x).indexOf(u.at) >= 0; }))) add('要確認', u.at, '別表・様式', '第' + k + '関係', '第' + k + 'は' + u.at + 'を引用していません'); });
   });
   d.zones.forEach(function (z, i) { if (/（附則）$/.test(z)) return; if (d.zones.indexOf(z) !== i) add('要確認', z, '別表・様式', z, '同じ番号が2つあります'); else if (!seen[z] && !d.units.some(function (u) { return u.at === z && /^ *削除$/.test(u.para.text); })) add('字句', z, '別表・様式', z, '本文のどこからも引用されていません'); });
   Object.keys(nums).forEach(function (kind) {
     if (d.zones.some(function (z) { return z.indexOf(kind) === 0; })) return; const n = Object.keys(nums[kind]).map(Number).sort(function (a, b) { return a - b; }), max = n[n.length - 1];
+    if (max > 500) return;          // shortcut: 桁違いの番号（書き誤り）で抜けを数え続けない。様式が500を超える例規が出たら上げる
     for (let i = 1; n.length >= 3 && i < max; i++) if (n.indexOf(i) < 0) add('要確認', nums[kind][max], '別表・様式', kind + i, kind + max + 'まで引用がありますが、' + kind + i + 'は引用されていません');
   });
 }
+/** 「条件を変更し、」「規則で定めるところにより、」などで終わる文節 */
+const CLAUSE = /(?:[をにがはと][^をにがはと]{0,10}し|て|せず|により|とともに|ため|ように|ほか|場合|ときは?|なく|ついて|において)$/;
+/** 定義の中身。括弧の直前の名詞の並びだけを返す */
 function listed(before) {
-  const s = before.replace(/（[^（）]*）/g, '').replace(/（[^（）]*$/, '').split(/。|は、|に規定された|に規定する/).pop();
-  return s.split(/、|及び|並びに|又は/).map(function (w) { return w.replace(/等の.*$/, '').trim(); }).filter(function (w) { return w.length > 1; });
+  const L = noParen(before).replace(/（[^（）]*$/, '').split(/。|は、|に規定された|に規定する/).pop().split(/、|及び|並びに|又は|若しくは/);
+  let k = L.length - 2; while (k >= 0 && !CLAUSE.test(L[k])) k--;
+  return L.slice(k + 1).map(function (w) { return w.replace(/等の.*$/, '').trim().replace(/^(?:[ァ-ヶ] +)?(?:(?:その(?!他)|当該|これら?の) *)?/, ''); }).filter(function (w) { return w.length > 1; });
+}
+/** 定義の中身の差 [外れたもの, 入ったもの]。言い回し（漢字の間のかな）と、条・項・号の番号だけの違いは除く */
+function defDiff(A, B) {
+  const plain = function (w) { return w.replace(/([一-龠])[ぁ-ん]+(?=[一-龠])/g, '$1'); }, bare = function (w) { return plain(w).replace(/第\d+(?:条(?:の\d+)*|項|号(?:の\d+)*)/g, '第'); };
+  const only = function (X, Y) { return X.filter(function (w) { const v = plain(w); return !Y.map(plain).some(function (y) { return y.indexOf(v) >= 0 || v.indexOf(y) >= 0; }); }); };
+  const got = only(B, A), lost = only(A, B).filter(function (w) { const i = got.map(bare).indexOf(bare(w)); if (i >= 0) got.splice(i, 1); return i < 0; });
+  return [lost, got];
 }
 function similar(a, b) {
   const g = function (s) { const o = []; for (let i = 0; i < s.length - 1; i++) o.push(s.slice(i, i + 2)); return o; };
@@ -748,7 +807,7 @@ function checkTypos(d, byId, add) {
       while ((m = re.exec(p.t))) { const k = m[1] + '|' + m[3]; (g[k] = g[k] || []).push({ n: m[2], s: m.index, e: re.lastIndex }); }
       Object.keys(g).forEach(function (k) { const n = uniq(g[k].map(function (x) { return x.n; })), list = g[k].every(function (x, z) { return !z || /^(?:の規定)?(?:又は|及び|若しくは|並びに|、)+$/.test(p.t.slice(g[k][z - 1].e, x.s)); }); if (n.length > 1 && !list) add('要確認', u.at + p.s, '書き誤り', k.split('|')[0].replace(/^.*(?=第)/, '') + '第' + n.join('項／第') + '項', '同じ文の中で、「' + k.split('|')[1] + '」を準用する項の番号が違います'); });
     });
-    if (u.art) [['（', '）'], ['「', '」']].forEach(function (q) { const t = outside(all[i]), n = t.split(q[0]).length - 1, k = t.split(q[1]).length - 1, half = q[0] === '（' ? (t.match(/(?<![ァ-ヶa-zA-Z0-9])[ァ-ヶa-zA-Z0-9]{1,2}）/g) || []).length : 0; if (n !== k && !(k > n && k - n <= half) && !/[［\[]/.test(t)) add('要確認', u.at, '書き誤り', q.join(' '), '括弧の始まりと終わりの数が合いません（' + n + 'と' + k + '）'); });
+    if (u.art) [['（', '）'], ['「', '」']].forEach(function (q) { const t = outside(all[i].replace(/「「([^「」]*)」とあるのは、?「「([^「」]*)」/g, '「$1」とあるのは「$2」')), n = t.split(q[0]).length - 1, k = t.split(q[1]).length - 1, half = q[0] === '（' ? (t.match(/(?<![ァ-ヶa-zA-Z0-9])[ァ-ヶa-zA-Z0-9]{1,2}）/g) || []).length : 0; if (n !== k && !(k > n && k - n <= half) && !/[［\[]/.test(t)) add('要確認', u.at, '書き誤り', q.join(' '), '括弧の始まりと終わりの数が合いません（' + n + 'と' + k + '）'); });
     // 見出しの1字違い（準用書等の送付 ← 準備書）
     if (u.art && u.para === u.art.paras[0]) (u.art.caption.match(/[一-龠々]{3,}/g) || []).forEach(function (w) {
       w = w.replace(/[等及並又若]+$/, ''); const b = u.art.paras.map(paraText).join('\n'); if (w.length < 3 || b.indexOf(w) >= 0 || b.indexOf(w.slice(0, 2)) >= 0 && b.indexOf(w.slice(-2)) >= 0) return;      // 「使用期間」に対する「使用できる期間」
@@ -1342,7 +1401,7 @@ const DAYU = /^(?:日間?|週間|か月|箇月|年間)$/, INTU = /^(?:円|人|�
 function kanjiNum(s) { if (/^[〇一二三四五六七八九]{2,}$/.test(s)) return +s.replace(/./g, function (c) { return '〇一二三四五六七八九'.indexOf(c); }); const D = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }; let tot = 0, sec = 0, cur = 0; s.split('').forEach(function (c) { if (D[c]) cur = D[c]; else if (c === '十' || c === '百' || c === '千') { sec += (cur || 1) * { 十: 10, 百: 100, 千: 1000 }[c]; cur = 0; } else { tot += (sec + cur || 1) * { 万: 1e4, 億: 1e8 }[c]; sec = cur = 0; } }); return tot + sec + cur; }
 function digitNum(s) { let t = 0, m; const re = /(\d[\d,]*(?:\.\d+)?)(億|千万|百万|十万|万|千|百)?/g; while ((m = re.exec(s))) t += parseFloat(m[1].replace(/,/g, '')) * (m[2] ? KURAI[m[2]] : 1); return Math.round(t * 1e6) / 1e6; }
 function numbers(t) {
-  const re = new RegExp('(\\d+)分の(\\d+(?:\\.\\d+)?)|((?:\\d[\\d,]*(?:\\.\\d+)?(?:億|千万|百万|十万|万|千|百)?)+)(' + UNIT + ')|([一二三四五六七八九十百千]+)分の([一二三四五六七八九十百千]+)|([一二三四五六七八九十百千万億]+)(' + UNIT + ')', 'g'), out = []; let m;
+  const re = new RegExp('(\\d+)分の(\\d+(?:\\.\\d+)?)|((?:\\d[\\d,]*(?:\\.\\d+)?(?![\\d,])(?:億|千万|百万|十万|万|千|百)?)+)(' + UNIT + ')|([一二三四五六七八九十百千]+)分の([一二三四五六七八九十百千]+)|([一二三四五六七八九十百千万億]+)(' + UNIT + ')', 'g'), out = []; let m;
   while ((m = re.exec(t))) {
     const end = m.index + m[0].length, tail = t.slice(end, end + 14), c = tail.match(/^(?:（[^）]*）)?(以上|以下|未満|を超え(?:ない|ず)|を超え|超|を上限|を限度|以内|まで|に満たない)/);
     const last = t.slice(0, m.index), u = m[4] || m[8] || '割合', wari = m[1] ? Math.round(m[2] / m[1] * 1e12) / 1e12 : m[5] ? kanjiNum(m[6]) / kanjiNum(m[5]) : 0;
@@ -1391,7 +1450,7 @@ function checkNumbers(d, byId, add, docs) {
     }
   });
   // 1つの行・号の中で、下限が上限以上（500平方メートル以上100平方メートル未満）
-  const src = d.lines.join('\n'), NUM = '(?<![・〇一二三四五六七八九十百千万億\\d.,])((?:\\d[\\d,]*(?:\\.\\d+)?(?:億|千万|百万|十万|万|千|百)?)+|[〇一二三四五六七八九十百千万億]+(?:・[〇一二三四五六七八九]+)?)(' + UNIT + '|年|センチメートル|ミリメートル|グラム|キロワット時|キロパスカル)(?![時間度])(?:（[^（）]*）)?', range = new RegExp(NUM + '(以上|を超える?|超)、?' + NUM + '(以下|未満|を超えない)', 'g');
+  const src = d.lines.join('\n'), NUM = '(?<![・〇一二三四五六七八九十百千万億\\d.,])((?:\\d[\\d,]*(?:\\.\\d+)?(?![\\d,])(?:億|千万|百万|十万|万|千|百)?)+|[〇一二三四五六七八九十百千万億]+(?:・[〇一二三四五六七八九]+)?)(' + UNIT + '|年|センチメートル|ミリメートル|グラム|キロワット時|キロパスカル)(?![時間度])(?:（[^（）]*）)?', range = new RegExp(NUM + '(以上|を超える?|超)、?' + NUM + '(以下|未満|を超えない)', 'g');
   // 「一・五」は 1.5。数の途中からは読み始めない
   const SCALE = { ミリメートル: [0.001, 'メートル'], センチメートル: [0.01, 'メートル'], キロメートル: [1000, 'メートル'], km: [1000, 'メートル'], ヘクタール: [1e4, '平方メートル'], ha: [1e4, '平方メートル'], '㎡': [1, '平方メートル'], m2: [1, '平方メートル'], グラム: [0.001, 'キログラム'], kg: [1, 'キログラム'], トン: [1000, 'キログラム'] };
   d.units.forEach(function (u) {
@@ -1685,7 +1744,7 @@ function egovNote(d) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-31c';
+const VERSION = '2026-12-31d';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
