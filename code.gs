@@ -35,13 +35,26 @@ function listProjects() {
   return out.sort(function (a, b) { return b.at - a.at; }).slice(0, 100);
 }
 function loadProject(id) { return DriveApp.getFileById(id).getBlob().getDataAsString('UTF-8'); }
-function saveProject(id, name, json) {
-  const file = name.replace(/[\\/:*?"<>|]/g, '_') + '.json';
-  if (id) {
-    let f = null; try { f = DriveApp.getFileById(id); if (f.isTrashed()) f = null; } catch (e) { }             // 消されていたら、新しいファイルに保存する
-    if (f) { f.setContent(json); if (f.getName() !== file) f.setName(file); return id; }
-  }
-  return folder_().createFile(file, json, 'application/json').getId();
+/** rev は保存のたびの新しい値で、ファイルの説明に書く。base（画面が開いたときの rev）と違えば、何も書かずに '' を返す */
+function saveProject(id, name, json, rev, base) {
+  const f = file_(id);
+  // shortcut: 確かめてから書くまでの間は守れない、同時の保存が実際に起きたら LockService を使う
+  if (f && base != null) { const d = f.getDescription() || ''; if (d !== base && !(rev && d === rev)) return ''; }
+  if (rev == null) { try { const o = JSON.parse(json); delete o.rev; json = JSON.stringify(o); } catch (e) { } }      // 反映の前から開いていた画面。中の rev と説明を、どちらも空にそろえる
+  const out = put_(f, safe_(name) + '.json', json, 'application/json');
+  if (rev || out.getDescription()) out.setDescription(rev || '');
+  return out.getId();
+}
+/** 段階の記録。作業の一覧に出ないように、テキストにする */
+function saveSteps(id, name, text) { return put_(file_(id), safe_(name) + '_段階の記録.txt', text, 'text/plain').getId(); }
+function safe_(name) { return name.replace(/[\\/:*?"<>|]/g, '_'); }
+/** 消されていないファイル。なければ null */
+function file_(id) { if (!id) return null; try { const f = DriveApp.getFileById(id); return f.isTrashed() ? null : f; } catch (e) { return null; } }
+/** 上書きする。ファイルがなければ（消されていたら）、新しく作る */
+function put_(f, name, text, type) {
+  if (!f) return folder_().createFile(name, text, type);
+  f.setContent(text); if (f.getName() !== name) f.setName(name);
+  return f;
 }
 function importDoc(url) {
   if (!/^https:\/\/docs\.google\.com\/document\//.test(url)) throw new Error('GoogleドキュメントのURLを入れてください。');

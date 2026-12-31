@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({});
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2 };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -1307,4 +1307,204 @@ test('「第」や「条」の脱字は、脱字として知らせる', function
   only(run(doc('第１条　別表第２中「あ」とあるのは、令3条例27による。\n別表第２（第１条関係）\nあ')), []);
 });
 
-console.log('\n' + n + '件中 ' + (n - ng) + '件成功' + (ng ? '、' + ng + '件失敗' : '')); process.exit(ng ? 1 : 0);
+// ── 保存と段階 ──
+const later = [], atest = function (name, fn) { later.push([name, fn]); };
+const work = function (o) { return Object.assign({ v: 1, id: '', rev: '', hid: '', name: '', docs: [{ id: 'A', title: '甲市要綱', text: '第1条　あ。', check: true }], rules: [], prem: [], nums: [], nprem: [], notes: [], ans: {}, human: {}, hmk: {}, pasted: {}, done: {} }, o); };
+const metaOf = function (w, o) { return Object.assign({ H: X.newHist(), kept: '', hn: false, rev: '', title: '', copied: '', herr: '' }, o); };
+const MIN = 60000, stepLabels = function (H) { return Array.from(H.steps, function (s) { return s.label; }); };
+
+console.log('段階の記録');
+test('同じ中身は増やさず、見出しは意味のある方にする', function () {
+  const H = X.newHist(), w = work();
+  assert.strictEqual(X.stepAdd(H, w, '作業中', 0), true);
+  assert.strictEqual(X.stepAdd(H, w, '条文を点検した', 10 * MIN), true);
+  assert.strictEqual(X.stepAdd(H, w, '行を消す前', 20 * MIN), false);
+  assert.strictEqual(X.stepAdd(H, w, '作業中', 30 * MIN), false);
+  assert.deepStrictEqual(stepLabels(H), ['条文を点検した']);
+});
+test('本文は1つだけ持ち、id・rev・hid は記録しない', function () {
+  const H = X.newHist(), w = work({ id: 'ID-1', rev: 'REV-1', hid: 'HID-1' });
+  X.stepAdd(H, w, '作業中', 0); w.notes.push('注'); X.stepAdd(H, w, '作業中', 10 * MIN);
+  assert.strictEqual(H.steps.length, 2);
+  assert.strictEqual(JSON.stringify(H).split('第1条').length - 1, 1);
+  assert.ok(!/ID-1|REV-1|HID-1/.test(JSON.stringify(H)));
+  assert.deepStrictEqual(Array.from(H.steps[1].sum), [1, 0, 0]);
+});
+test('戻した中身は元と同じで、id・rev・hid はいまのまま', function () {
+  const H = X.newHist(), w = work({ ans: { k: { answer: 'あ' } }, pasted: { 0: '回答' } }), was = plain(w);
+  X.stepAdd(H, w, '作業中', 0); w.docs[0].text = '変えた'; w.ans = {}; w.id = 'I'; w.rev = 'R'; w.hid = 'H';
+  const got = X.stepGet(X.histRead(JSON.stringify(H)), 0);
+  assert.ok(!('id' in got) && !('rev' in got) && !('hid' in got));
+  X.rewind(w, got);
+  assert.deepStrictEqual(plain(w), Object.assign(was, { id: 'I', rev: 'R', hid: 'H' }));
+  assert.throws(function () { X.histRead('{"v":2}'); });
+});
+test('2分以内の同じ見出し：「…前」は最初を残し、ほかは置き換える。「戻す前」はどれも残す', function () {
+  const H = X.newHist(), w = work(), add = function (label, t, note) { w.notes = [note]; X.stepAdd(H, w, label, t); };
+  add('行を消す前', 0, 'a'); add('行を消す前', MIN, 'b'); add('矛盾を検査した', 2 * MIN, 'c'); add('矛盾を検査した', 3 * MIN, 'd'); add('戻す前', 3 * MIN, 'e'); add('戻す前', 3 * MIN, 'f');
+  assert.deepStrictEqual(Array.from(H.steps, function (s, i) { return s.label + X.stepGet(H, i).notes[0]; }), ['行を消す前a', '矛盾を検査したd', '戻す前e', '戻す前f']);
+});
+test('「開いたとき」は、続けて開いてもまとめない。中身が同じなら増やさず、前の見出しも変えない', function () {
+  const H = X.newHist(), w = work();
+  X.stepAdd(H, w, '開いたとき', 0); w.notes = ['うっかり']; X.stepAdd(H, w, '開いたとき', MIN);
+  assert.deepStrictEqual(Array.from(H.steps, function (s, i) { return X.stepGet(H, i).notes.length; }), [0, 1]);
+  assert.strictEqual(X.stepAdd(H, w, '開いたとき', 2 * MIN), false);
+  w.notes = []; X.stepAdd(H, w, '行を消す前', 3 * MIN);
+  assert.strictEqual(X.stepAdd(H, w, '開いたとき', 60 * MIN), false);
+  assert.deepStrictEqual(stepLabels(H), ['開いたとき', '開いたとき', '行を消す前']);
+});
+test('50段階・500万字を超えたら古い方から外し、使わない中身も捨てる', function () {
+  const H = X.newHist(), w = work();
+  for (let i = 0; i < 60; i++) { w.docs[0].text = '本文' + i; X.stepAdd(H, w, '作業中', i * 10 * MIN); }
+  assert.strictEqual(H.steps.length, 50);
+  assert.strictEqual(X.stepGet(H, 0).docs[0].text, '本文10');
+  assert.ok(JSON.stringify(H).indexOf('"\\"本文9\\""') < 0);
+  const G = X.newHist();
+  ['a', 'b', 'c'].forEach(function (c, i) { w.docs[0].text = c.repeat(2000000); X.stepAdd(G, w, '作業中', i * 10 * MIN); });
+  assert.strictEqual(G.steps.length, 2);
+  assert.ok(JSON.stringify(G).length <= 5000000);
+  w.docs[0].text = 'd'.repeat(6000000); X.stepAdd(G, w, '作業中', 100 * MIN);
+  assert.strictEqual(G.steps.length, 1);
+});
+
+console.log('保存の順番待ち');
+/** 書込みの代役。hold の間は、release() まで終わらない */
+const fake = function () {
+  const st = { calls: [], steps: [], files: {}, n: 0, fail: 0, hold: false, waiting: [], running: 0, max: 0, stepErr: null };
+  st.release = function () { st.hold = false; st.waiting.splice(0).forEach(function (f) { f(); }); };
+  st.save = async function (id, name, json, rev, base) {
+    st.calls.push({ id: id, name: name, json: JSON.parse(json), rev: rev, base: base });
+    st.max = Math.max(st.max, ++st.running);
+    try {
+      if (st.hold) await new Promise(function (ok) { st.waiting.push(ok); });
+      if (st.fail) { st.fail--; throw new Error('通信できません'); }
+      if (id && st.files[id] && st.files[id].rev !== base && st.files[id].rev !== rev) return '';
+      const key = id || 'F' + (++st.n); st.files[key] = { name: name, rev: rev, json: json }; return key;
+    } finally { st.running--; }
+  };
+  st.saveSteps = async function (id, name, text) { if (st.stepErr) throw st.stepErr; st.steps.push({ id: id, name: name, text: text }); return id || 'H' + st.steps.length; };
+  return st;
+};
+const tick = function () { return new Promise(function (ok) { setImmediate(ok); }); };
+atest('同時に1つだけ書き、書込み中の変更は終わってから1回だけ書く。新しいファイルは1つ', async function () {
+  const st = fake(), w = work(), m = metaOf(w), go = X.queue(function () { return X.writeWork(w, m, st); });
+  st.hold = true; const a = go(); await tick();
+  w.notes.push('1'); const b = go(); w.notes.push('2'); const c = go(); await tick();
+  assert.strictEqual(st.calls.length, 1);
+  st.release(); await Promise.all([a, b, c]);
+  assert.strictEqual(st.calls.length, 2);
+  assert.strictEqual(st.max, 1);
+  assert.deepStrictEqual([st.calls[0].id, st.calls[1].id], ['', 'F1']);
+  assert.deepStrictEqual(Array.from(st.calls[1].json.notes), ['1', '2']);
+  assert.strictEqual(st.calls[1].base, st.calls[0].rev);
+  assert.strictEqual(X.needs(w, m), false);
+});
+atest('失敗した後は、もう一度書ける。返事がなかった書込みと同じ rev でやり直す', async function () {
+  const st = fake(), w = work(), m = metaOf(w), go = X.queue(function () { return X.writeWork(w, m, st); });
+  st.fail = 1; await assert.rejects(go(), /通信できません/);
+  assert.strictEqual(X.needs(w, m), true); await go();
+  assert.strictEqual(st.calls[1].rev, st.calls[0].rev);
+  assert.strictEqual(w.id, 'F1');
+});
+atest('書込みの途中で作業が切り替わっても混ざらない', async function () {
+  const st = fake(), one = work(), two = work({ name: '二' }), m = new Map([[one, metaOf(one)], [two, metaOf(two)]]);
+  let S = one; const go = X.queue(function () { return X.writeWork(S, m.get(S), st); });
+  st.hold = true; const a = go(); await tick(); S = two; const b = go(); st.release(); await Promise.all([a, b]);
+  assert.deepStrictEqual([one.id, two.id], ['F1', 'F2']);
+  assert.strictEqual(st.calls[1].id, '');
+  assert.strictEqual(m.get(one).kept, X.snapOf(one));
+  assert.notStrictEqual(one.rev, two.rev);
+});
+atest('空の作業と、変えていない見本は書かない。押したときは書く。名前が空なら正式名称', async function () {
+  const st = fake(), empty = work({ docs: [] }), sample = work();
+  assert.strictEqual(await X.writeWork(empty, metaOf(empty), st), null);
+  assert.strictEqual(await X.writeWork(sample, metaOf(sample, { kept: X.snapOf(sample) }), st), null);
+  assert.strictEqual(st.calls.length, 0);
+  const emptied = work({ docs: [], id: 'F9' }); await X.writeWork(emptied, metaOf(emptied), st);
+  assert.strictEqual(st.calls.length, 1);                                  // 保存済みの作業を空にした変更は残す
+  await X.writeWork(sample, metaOf(sample, { kept: X.snapOf(sample) }), st, true);
+  assert.strictEqual(st.calls[1].name, '甲市要綱'); assert.strictEqual(sample.name, '');
+  assert.strictEqual(X.titleOf(work({ docs: [] })), '無題');
+});
+atest('食い違ったら上書きせず、「（控え）」として別に保存する', async function () {
+  const st = fake(), w = work({ name: '甲', id: 'F1', rev: 'old', hid: 'H0' }), m = metaOf(w);
+  st.files.F1 = { rev: 'other', json: '{}' }; st.n = 1;
+  await X.writeWork(w, m, st);
+  assert.strictEqual(st.files.F1.json, '{}');
+  assert.deepStrictEqual([w.id, w.name, w.hid, m.copied], ['F2', '甲（控え）', '', '甲（控え）']);
+});
+atest('段階の記録は作業の後に書き、その id を作業に入れ直す', async function () {
+  const st = fake(), w = work(), m = metaOf(w, { hn: true }); X.stepAdd(m.H, w, '作業中', 0);
+  await X.writeWork(w, m, st);
+  assert.strictEqual(w.hid, 'H1');
+  assert.strictEqual(st.calls[st.calls.length - 1].json.hid, 'H1');
+  assert.strictEqual(X.needs(w, m), false);
+  m.hn = true; const n = st.calls.length; await X.writeWork(w, m, st);
+  assert.strictEqual(st.calls.length, n + 1); assert.strictEqual(st.steps[1].id, 'H1');
+});
+atest('段階の記録に失敗しても作業は保存する。容量不足なら古い段階を捨てて書き直す', async function () {
+  const st = fake(), w = work(), m = metaOf(w, { hn: true });
+  X.stepAdd(m.H, w, '作業中', 0); w.notes.push('1'); X.stepAdd(m.H, w, '作業中', 10 * MIN);
+  st.stepErr = new Error('だめ'); await X.writeWork(w, m, st);
+  assert.deepStrictEqual([w.id, m.herr, m.hn, m.H.steps.length], ['F1', 'だめ', true, 2]);
+  assert.strictEqual(X.needs(w, m), false);                                // 失敗が続いても、操作のたびに作業を書き直さない
+  m.herr = '';                                                              // 段階が増えたら、もう一度書く
+  st.stepErr = null; st.full = function () { return true; };
+  const real = st.saveSteps; st.saveSteps = async function (id, name, text) { if (JSON.parse(text).steps.length > 1) throw new Error('容量'); return real(id, name, text); };
+  await X.writeWork(w, m, st);
+  assert.deepStrictEqual([m.herr, m.hn, m.H.steps.length, w.hid], ['', false, 1, 'H1']);
+});
+
+console.log('サーバー側の保存（code.gs）');
+const server = function () {
+  const files = {}; let n = 0;
+  const make = function (name, text, type) {
+    const f = { id: 'f' + (++n), name: name, text: text, type: type, desc: null, trashed: false, getId: function () { return f.id; }, getName: function () { return f.name; }, setName: function (v) { f.name = v; }, setContent: function (v) { f.text = v; },
+      getDescription: function () { return f.desc; }, setDescription: function (v) { f.desc = v; }, isTrashed: function () { return f.trashed; }, getLastUpdated: function () { return new Date(0); } };
+    files[f.id] = f; return f;
+  };
+  const folder = { getId: function () { return 'dir'; }, isTrashed: function () { return false; }, createFile: make,
+    getFilesByType: function (t) { const L = Object.keys(files).map(function (k) { return files[k]; }).filter(function (f) { return f.type === t; }); return { hasNext: function () { return L.length > 0; }, next: function () { return L.shift(); } }; } };
+  const g = vm.createContext({
+    DriveApp: { getFolderById: function () { return folder; }, getFileById: function (id) { if (!files[id]) throw new Error('ない'); return files[id]; } },
+    PropertiesService: { getUserProperties: function () { return { getProperty: function () { return 'dir'; }, setProperty: function () { } }; } } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'), g);
+  return { g: g, files: files };
+};
+test('新規・上書き・名前の変更・消されたファイル', function () {
+  const s = server(), id = s.g.saveProject('', '甲/乙', '1', 'r1', '');
+  assert.deepStrictEqual([id, s.files[id].name, s.files[id].desc], ['f1', '甲_乙.json', 'r1']);
+  assert.strictEqual(s.g.saveProject(id, '丙', '2', 'r2', 'r1'), id);
+  assert.deepStrictEqual([s.files[id].name, s.files[id].text, s.files[id].desc], ['丙.json', '2', 'r2']);
+  s.files[id].trashed = true;
+  assert.strictEqual(s.g.saveProject(id, '丙', '3', 'r3', 'r2'), 'f2');
+});
+test('食い違いは \'\' を返し、何も変えない。同じ rev のやり直しは通す', function () {
+  const s = server(), id = s.g.saveProject('', '甲', '1', 'r1', '');
+  assert.strictEqual(s.g.saveProject(id, '丁', '2', 'r9', 'r0'), '');
+  assert.deepStrictEqual([s.files[id].name, s.files[id].text, s.files[id].desc], ['甲.json', '1', 'r1']);
+  assert.strictEqual(s.g.saveProject(id, '甲', '2', 'r1', 'r0'), id);
+});
+test('古い画面（引数3つ）は確かめずに書き、後から開いた新しい画面は食い違いを分かる', function () {
+  const s = server(), id = s.g.saveProject('', '甲', '{"a":1}', 'r1', '');
+  assert.strictEqual(s.g.saveProject(id, '甲', '{"a":2,"rev":"r1"}'), id);
+  assert.deepStrictEqual([s.files[id].text, s.files[id].desc], ['{"a":2}', '']);
+  assert.strictEqual(s.g.saveProject(id, '甲', '3', 'r3', 'r1'), '');          // 古い画面が書く前から開いていた画面
+  assert.strictEqual(s.g.saveProject(id, '甲', '3', 'r3', ''), id);            // 書いた後に開いた画面
+  const t = server(), old = t.g.saveProject('', '乙', '{}');
+  assert.deepStrictEqual([old, t.files[old].desc], ['f1', null]);
+});
+test('段階の記録は一覧に出ない。消されていたら作り直す', function () {
+  const s = server(), id = s.g.saveProject('', '甲', '{}', 'r', ''), h = s.g.saveSteps('', '甲', 'x');
+  assert.strictEqual(s.files[h].name, '甲_段階の記録.txt');
+  assert.deepStrictEqual(Array.from(s.g.listProjects(), function (p) { return p.id; }), [id]);
+  assert.strictEqual(s.g.saveSteps(h, '乙', 'y'), h);
+  assert.strictEqual(s.files[h].name, '乙_段階の記録.txt');
+  s.files[h].trashed = true;
+  assert.notStrictEqual(s.g.saveSteps(h, '乙', 'z'), h);
+});
+
+(async function () {
+  for (const t of later) { n++; try { await t[1](); console.log('  ok  ' + t[0]); } catch (e) { ng++; console.log('  NG  ' + t[0] + '\n      ' + String(e.message).split('\n').join('\n      ')); } }
+  console.log('\n' + n + '件中 ' + (n - ng) + '件成功' + (ng ? '、' + ng + '件失敗' : '')); process.exit(ng ? 1 : 0);
+})();
