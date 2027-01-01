@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks', 'ruleErrors', 'numErrors', 'mends'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, wordParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks', 'ruleErrors', 'numErrors', 'mends'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -1872,7 +1872,7 @@ console.log('条文の貼り直し');
 /** 画面の側も含めて動かす。画面の部品は作らず、計算と取込みだけを試す */
 const app = function () {
   const c = vm.createContext({ TextDecoder, console, setTimeout, clearTimeout, document: {}, window: {} });
-  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, sheets: tables, navNums: typeof navNums === "undefined" ? null : navNums, peek: typeof peek === "undefined" ? null : peek, nonav: function () { nav = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
+  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, sheets: tables, navNums: typeof navNums === "undefined" ? null : navNums, peek: typeof peek === "undefined" ? null : peek, matome, verdictOf, decide, memo, memoOf, setHuman, gone, sift, nonav: function () { nav = function () { }; record = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
   const T = c.T; T.nonav(); T.S = T.fresh(); T.S.docs = [{ id: '要綱', title: '甲市要綱', text: '', prev: '', check: true }];
   T.put = function (t) { T.S.docs[0].text = t; T.touched(); T.analyze(); };
   T.answer = function (k) { return JSON.stringify(T.A.Q.map(function (q) { return { id: q.id, answer: q.options[k || 0], quote: q.material.replace(/\s/g, '').slice(0, 15), reason: '理由' }; })); };
@@ -2014,6 +2014,66 @@ test('画面を開かなくても、左の件数を計算する。作業の中�
   assert.strictEqual(of().AI確認, '0/3'); assert.strictEqual(of().指摘, 0);
   T.analyze(); T.take(T.answer()); assert.strictEqual(of().AI確認, '3/3');
   T.S.docs[0].text = ''; T.touched(); T.peek(); assert.strictEqual(of().AI確認, '');
+});
+
+console.log('まとめ');
+const MT = '（目的）\n第１条　この要綱は、柵の購入に対する補助について定める。\n（対象）\n第２条　補助の対象は、交付決定の後に購入し、第９条の指導を受けた柵に限る。\n（購入する資材）\n第３条　資材は、次に掲げるものとする。\n(1)　電線\n(2)　回路\n（期間の適正化）\n第４条　申請者は、受理日から14日以内に市長に届け出なければならない。\n';
+/** 言葉の問には2か所の疑い、【順番】には問題あり、ほかは問題なしと答えた作業 */
+const mt = function (t) {
+  const T = app(); T.put(t || MT); T.take(JSON.stringify(T.A.Q.map(function (q) {
+    const w = q.kind === '言葉の確認', j = /^【順番】/.test(q.ask) && q.at === '第2条';
+    return { id: q.id, answer: w || j ? '問題あり' : q.options.filter(function (o) { return !/^問題あり/.test(o); })[0], quote: w ? '（購入する資材）' : q.units[0].u.para.text.slice(0, 12), reason: w ? '第3条第2号の「回路」は「回路計」の誤りの疑い。第4条の見出し「適正化」は「適正」の誤りの疑い。' : j ? '購入前には指導を受けられない。' : '' };
+  })));
+  T.list = function () { return Array.from(T.matome()); }; T.of = function (re) { return T.list().filter(function (x) { return re.test(x.head); })[0]; }; T.word = function () { return T.A.Q.filter(function (q) { return q.kind === '言葉の確認'; })[0]; };
+  return T;
+};
+const judged = function (T) { return T.list().map(function (x) { return x.art + ' ' + x.lv + ' ' + x.src + ' ' + (T.verdictOf(x) || 'まだ'); }); };
+test('機械の指摘、AIの答えを、条ごとに1つの一覧に集める。言葉の疑いは、書いてある条に分ける', function () {
+  const T = mt(), L = judged(T); assert.ok(L.indexOf('第2条 誤り 引用先なし まだ') >= 0, L.join()); assert.ok(L.indexOf('第2条 AIの疑い 順番 まだ') >= 0);
+  assert.deepStrictEqual(T.list().filter(function (x) { return x.src === '言葉'; }).map(function (x) { return x.art + x.cap + '：' + x.head; }), ['第3条購入する資材：第3条第2号の「回路」は「回路計」の誤りの疑い。', '第4条期間の適正化：第4条の見出し「適正化」は「適正」の誤りの疑い。']);
+  assert.strictEqual(T.navNums().cnt.まとめ, '残り' + L.length);
+});
+test('1つの文に続けて書かれた、いくつかの条の言葉の疑いも分ける。条の番号がなければ、聞いた箇所に置く', function () {
+  const f = function (s) { return Array.from(X.wordParts(s, '第1条'), function (x) { return x.at + '：' + x.text; }); };
+  assert.deepStrictEqual(f('7条見出し「廃止」は「停止」、第９条第１項「出張」は「主張」、同条第5項「延べる」は「述べる」の誤り。'), ['第7条：7条見出し「廃止」は「停止」', '第9条：第9条第1項「出張」は「主張」、同条第5項「延べる」は「述べる」の誤り。']);
+  assert.deepStrictEqual(f('「柵上」は「柵状」の疑い'), ['第1条：「柵上」は「柵状」の疑い']); assert.deepStrictEqual(f('第2条、第3条の「柵」は「棚」の疑い。'), ['第2条：第2条、第3条の「柵」は「棚」の疑い。']);
+});
+test('まとめで決めると「人の判断」にも入る。保留は入れない。逆に、人の判断を変えるとまとめも変わる', function () {
+  const T = mt(), x = T.of(/購入前には/), h = function () { return T.S.human[x.q.key] || ''; };
+  T.decide(x, '直す'); assert.strictEqual(h(), '問題あり'); assert.ok(!T.todo().some(function (y) { return y.q === x.q; }));
+  T.decide(x, '直さない'); assert.strictEqual(h(), '問題なし'); assert.strictEqual(T.verdictOf(T.of(/購入前には/)), '直さない');
+  T.decide(x, '保留'); assert.strictEqual(h(), ''); assert.strictEqual(T.verdictOf(x), '保留'); assert.ok(T.todo().some(function (y) { return y.q === x.q; }));
+  T.setHuman(x.q, '問題あり'); assert.strictEqual(T.verdictOf(x), '直す'); T.setHuman(x.q, ''); assert.strictEqual(T.verdictOf(x), '');
+  T.memo(x, '改める'); T.decide(x, '直す'); T.decide(x, ''); assert.strictEqual(h(), ''); assert.strictEqual(T.memoOf(x), '改める');
+});
+test('言葉の問は、疑いを全部決めたときに、元の質問も判断済みにする', function () {
+  const T = mt(), a = T.of(/回路計/), b = T.of(/適正化/), h = function () { return T.S.human[T.word().key] || ''; };
+  T.decide(a, '直さない'); assert.strictEqual(h(), ''); T.decide(b, '直す'); assert.strictEqual(h(), '問題あり'); assert.strictEqual(T.verdictOf(a), '直さない');
+  T.decide(b, '直さない'); assert.strictEqual(h(), '問題なし'); T.decide(b, '保留'); assert.strictEqual(h(), ''); assert.strictEqual(T.verdictOf(a), '直さない');
+  T.setHuman(T.word(), '問題あり'); assert.deepStrictEqual([a, b].map(T.verdictOf), ['直す', '直す']); T.decide(a, '直さない'); assert.strictEqual(T.verdictOf(b), '直す'); assert.strictEqual(h(), '問題あり');
+});
+test('直すと決めた指摘が、条文を直して出なくなったら、メモと一緒に残す。条がずれただけなら決めたまま', function () {
+  const T = mt(), x = T.of(/第9条/), y = T.of(/購入前には/), g = function () { return Array.from(T.gone(), function (e) { return e.art + ' ' + e.src + ' ' + e.memo + ' ' + e.now; }).sort(); };
+  T.decide(x, '直す'); T.memo(x, '４条に'); T.decide(y, '直す'); assert.deepStrictEqual(g(), []);
+  T.put('（定義）\n第１条　用語は、規則の例による。\n' + MT.replace(/第([１-４])条　/g, function (m, d) { return '第' + String.fromCharCode(d.charCodeAt(0) + 1) + '条　'; })); assert.strictEqual(T.verdictOf(T.of(/第9条/)), '直す'); assert.strictEqual(T.of(/第9条/).art, '第3条'); assert.deepStrictEqual(g(), []);
+  T.put(MT.replace('第９条の指導', '第４条の指導')); assert.deepStrictEqual(g(), ['第3条 引用先なし ４条に 指摘が出なくなりました', '第3条 順番  AIにまだ聞き直していません']);
+});
+later.push(['矛盾検査の結果も、関係する条に入る。検査し直す前は、直したかどうかを決めつけない', async function () {
+  const T = app(); T.put(OLD); T.take(T.reply([rTodoke(14), Object.assign({}, rTodoke(14), { ID: 'R3', 行為: '取下げ', 終了: '別に定める日' })]) + T.answer()); await T.inspect();
+  const x = Array.from(T.matome()).filter(function (y) { return y.k === '矛盾'; })[0]; assert.ok(x, '矛盾がない'); assert.strictEqual(x.art, '第2条'); assert.strictEqual(x.lv, '矛盾のおそれ');
+  T.decide(x, '直す'); assert.strictEqual(T.verdictOf(x), '直す'); T.put(NEW); assert.deepStrictEqual(Array.from(T.gone(), function (e) { return e.now; }), ['矛盾検査をもう一度すると分かります']);
+}]);
+test('条番号・言葉・メモで探し、文書・種類・判断で絞り込む', function () {
+  const T = mt(), n = function (o) { return Array.from(T.sift(T.matome(), Object.assign({ t: '', doc: '', lv: '', v: '' }, o)), function (x) { return x.src; }); }; T.memo(T.of(/回路計/), '原本を見る'); T.decide(T.of(/回路計/), '直す');
+  assert.strictEqual(n({}).length, T.matome().length); assert.deepStrictEqual(n({ t: '第４条　適正' }), ['言葉']); assert.deepStrictEqual(n({ t: '原本' }), ['言葉']); assert.deepStrictEqual(n({ t: 'ない言葉' }), []);
+  assert.deepStrictEqual(n({ lv: '誤り' }), ['引用先なし']); assert.deepStrictEqual(n({ v: '直す' }), ['言葉']); assert.strictEqual(n({ v: 'まだ決めていない' }).length, T.matome().length - 1); assert.deepStrictEqual(n({ doc: 'ない文書' }), []);
+});
+test('略称を変えても、全部保存して開き直しても、まとめの判断とメモが残る。一括出力にも入る', function () {
+  const T = mt(); [/第9条/, /回路計/, /適正化/, /購入前には/].forEach(function (re) { T.decide(T.of(re), '直す'); T.memo(T.of(re), 'メモ' + re.source); }); const was = judged(T);
+  const d = T.S.docs[0]; d.id = '新要綱'; T.renamed(d, '要綱'); T.analyze(); assert.deepStrictEqual(judged(T), was); assert.deepStrictEqual(Array.from(T.gone()), []); assert.strictEqual(T.memoOf(T.of(/回路計/)), 'メモ回路計');
+  T.S = T.restore(JSON.parse(JSON.stringify(T.S)), ''); T.touched(); T.analyze(); assert.deepStrictEqual(judged(T), was);
+  const t = T.sheets().filter(function (x) { return x.name === 'まとめ'; })[0]; assert.ok(t.rows.some(function (r) { return r.indexOf('メモ回路計') >= 0 && r.indexOf('直す') >= 0; }));
+  const old = JSON.parse(JSON.stringify(T.S)); delete old.fix; assert.deepStrictEqual(plain(T.restore(old, '').fix), {});
 });
 
 console.log('条件表の式を直す');
