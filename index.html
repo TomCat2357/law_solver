@@ -1103,17 +1103,29 @@ function nameParts(t, docs, ids) {
   while ((m = re.exec(t))) { if (m.index > i) out.push([t.slice(i, m.index), '']); out.push([m[0], m[1] ? 'doc' : 'id']); i = re.lastIndex; }
   return i < t.length ? out.concat([[t.slice(i), '']]) : out;
 }
+/** 条件表の行の文書。AIの下書きは全角の英数字を半角にそろえて取り込むので、同じ書き方がなければ、そろえた形で探す */
+function docOf(r, docs) { const t = function (x) { return norm(x || '').trim(); }; return docs.filter(function (x) { return x.id === r.文書; })[0] || docs.filter(function (x) { return x.id && t(x.id) === t(r.文書); })[0]; }
+const docError = function (r) { return r.文書 ? '文書「' + r.文書 + '」がこの作業に入っていない' : '文書が空'; };
+/** 条件表の行のうち、文書がこの作業に入っていないもの。文書を外したり入れ替えたりすると残る。文書の欄が空の行は、書きかけなので含めない */
+function strayRows(L, docs) { return L.filter(function (r) { return r.文書 && !docOf(r, docs); }); }
+/** 「条例」2行、「規則」1行 のように、文書ごとの行の数を書く */
+function rowsByDoc(L) { const n = {}; L.forEach(function (r) { n[r.文書] = (n[r.文書] || 0) + 1; }); return Object.keys(n).map(function (k) { return '「' + k + '」' + n[k] + '行'; }).join('、'); }
+/** 作業 w の条件表から、行 L を消す。残る行のない依頼は済んでいないことに戻し、文書を入れ直したときに、もう一度渡せるようにする */
+function dropRows(w, L) {
+  const keep = function (r) { return L.indexOf(r) < 0; }; w.rules = w.rules.filter(keep); w.nums = w.nums.filter(keep);
+  L.forEach(function (r) { if (r.元 && !w.rules.concat(w.nums).some(function (x) { return x.元 === r.元; })) delete w.done[r.元]; });
+}
 /** 条件表の行のもとになった条文。条の全体 text と、そのうち原文に当たる所 from〜to（見つからなければ、どちらも0） */
 function sourceOf(r, docs) {
-  const d = docs.filter(function (x) { return x.id === r.文書; })[0], L = d ? unitsAt(d, r.箇所) : [], u = L.filter(function (x) { return inSource(x, r.原文); })[0] || L[0]; if (!u) return null;
+  const d = docOf(r, docs), L = d ? unitsAt(d, r.箇所) : [], u = L.filter(function (x) { return inSource(x, r.原文); })[0] || L[0]; if (!u) return null;
   const P = u.art ? u.art.paras : [u.para], show = function (p) { return (u.art && p.n > 1 ? p.n + ' ' : '') + pretty({ para: p }); }, i = P.indexOf(u.para), body = show(u.para);
   const q = tight(norm(r.原文 || '').replace(/^\s*\(\d+\)\s*/, '')), m = q && body.match(new RegExp(q.split('').map(plainRe).join('[\\s（）()]*') + '）?'));      // 空白と括弧の違いは無視する
   const from = m ? P.slice(0, i).map(show).concat(['']).join('\n').length + m.index : 0;
   return { caption: u.art ? u.art.caption : '', text: P.map(show).join('\n'), from: from, to: m ? from + m[0].length : 0 };
 }
 function verifyRule(r, docs) {
-  const e = [], d = docs.filter(function (x) { return x.id === r.文書; })[0], w = d && placeError(r, d);
-  if (!d) e.push('文書IDがない'); else if (w) e.push(w);
+  const e = [], d = docOf(r, docs), w = d && placeError(r, d);
+  if (!d) e.push(docError(r)); else if (w) e.push(w);
   if (['義務', '努力義務', '権限', '禁止'].indexOf(r.区分) < 0) e.push('区分が不正');
   if (!r.開始 && !r.終了) e.push('開始も終了も空');
   try { if (r.条件) parseCond(r.条件); if (r.開始) parseDate(r.開始); if (r.終了) parseDate(r.終了); } catch (x) { e.push('式の誤り: ' + x.message); }
@@ -1253,7 +1265,7 @@ const NEVER = /^(.*?)\s*(?:ならば\s*)?発生\s*\(\s*([^()\s]+)\s*\)\s*でな�
 /** 前提の式が読めるか。「施行日は公布日とする」のような文は、条件の名前とみなさない */
 function premOk(p, key, C) { try { if (key === '数値') { if (!Object.keys(consts([p])).length) nparser(p.式, C).cond(); return true; } const m = hideNames(p.式).trim().match(NEVER); if (m) { if (m[1]) parseCond(m[1]); return true; } const f = parseCond(p.式); return !(f.k === 'atom' && /[をは].|。/.test(f.b)); } catch (e) { return false; } }
 /** 条件表の行がある段落と、その「文書 箇所」（空白なし） */
-function rowUnit(r, docs) { const d = docs.filter(function (x) { return x.id === r.文書; })[0]; return d && unitsAt(d, r.箇所)[0]; }
+function rowUnit(r, docs) { const d = docOf(r, docs); return d && unitsAt(d, r.箇所)[0]; }
 function rowPlace(r, docs) { const u = rowUnit(r, docs); return norm(r.文書 + ' ' + (u ? u.at : r.箇所)).replace(/ /g, ''); }
 /** AIの下書き T を条件表 o.L に入れる。渡した箇所 o.at の古い下書きは入れ替え、人が直した・確認した箇所は、いまの行を残す。
     o = { L, prem, notes, docs, K, key, at, mk: 下書き T ごとの依頼の印, live: いまある依頼の印 } */
@@ -1561,8 +1573,8 @@ function nparser(s, C) {
 }
 const NK = ['ID', '文書', '箇所', '項目', '単位', '区分', '条件', '式', '原文'], NKUBUN = ['算定', '上限', '下限', '基準'];
 function verifyNum(r, docs, C) {
-  const e = [], d = docs.filter(function (x) { return x.id === r.文書; })[0], w = d && placeError(r, d);
-  if (!d) e.push('文書の略称がない'); else if (w) e.push(w);
+  const e = [], d = docOf(r, docs), w = d && placeError(r, d);
+  if (!d) e.push(docError(r)); else if (w) e.push(w);
   if (!r.項目) e.push('項目が空'); if (NKUBUN.indexOf(r.区分) < 0) e.push('区分が不正'); if (!r.式) e.push('式が空');
   try { if (r.条件) nparser(r.条件, C).cond(); if (r.式) { if (r.区分 === '基準') nparser(r.式, C).cond(); else nparser(r.式, C).num(); } } catch (x) { e.push('式の誤り: ' + x.message); }
   return e.length ? '要修正：' + e.join('、') : 'OK';
@@ -1850,7 +1862,7 @@ async function writeWork(who, m, store, force) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2026-12-31h';
+const VERSION = '2027-01-01a';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -1922,7 +1934,7 @@ const VIEWS = {
   条文: function () {
     const fills = [], list = S.docs.map(function (d, i) {
       let was = d.id; const read = h('span', { cls: 'sub' }), src = h('div', { cls: 'sub', style: 'overflow-wrap:anywhere' }), look = function () { read.textContent = d.text ? readNote(parseDoc(d)) : ''; src.textContent = egovNote(d); }; let tm = 0; look();
-      const rename = function () { if (d.id === was) return; if (was && d.id && !S.docs.some(function (x) { return x !== d && x.id === was; })) { S.docs.forEach(function (x) { if (x.prev === was) x.prev = d.id; }); S.rules.concat(S.nums).forEach(function (r) { if (r.文書 === was) r.文書 = d.id; }); } was = d.id; touched(); fills.forEach(function (f) { f(); }); };      // 描き直さない（直後に押したボタンが消えてしまうため）
+      const rename = function () { if (d.id === was) return; if (was && d.id && !S.docs.some(function (x) { return x !== d && x.id === was; })) { S.docs.forEach(function (x) { if (x.prev === was) x.prev = d.id; }); const old = S.docs.map(function (x) { return x === d ? { id: was } : x; }), me = old[S.docs.indexOf(d)]; S.rules.concat(S.nums).forEach(function (r) { if (docOf(r, old) === me) r.文書 = d.id; }); } was = d.id; touched(); fills.forEach(function (f) { f(); }); };      // 描き直さない（直後に押したボタンが消えてしまうため）
       const set = function (k) { return function (e) { d[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; touched(); }; };
       const prev = h('select', { onchange: function (e) { set('prev')(e); const o = S.docs.filter(function (x) { return x.id === d.prev; })[0]; if (o && o.check !== false) { o.check = false; draw(); say('旧版の「' + o.id + '」は「参照だけ」にしました。旧版も点検するときは戻してください。'); } } });
       const fill = function () { prev.replaceChildren.apply(prev, [h('option', { value: '' }, 'なし')].concat(S.docs.filter(function (x) { return x !== d && x.id; }).map(function (x) { const o = h('option', { value: x.id }, x.id); if (d.prev === x.id) o.selected = true; return o; }))); }; fill(); fills.push(fill);
@@ -1935,7 +1947,10 @@ const VIEWS = {
           h('label', { cls: 'f' }, 'この文書を', h('select', { onchange: function (e) { d.check = e.target.value === '1'; touched(); } }, ['点検する', '参照だけ'].map(function (t, k) { const o = h('option', { value: k ? '0' : '1' }, t); if ((d.check !== false) === !k) o.selected = true; return o; })))),
         h('label', { cls: 'f', style: 'margin-top:8px' }, '本文（' + (d.text ? d.text.length.toLocaleString() + '字' : '未入力') + '）', h('textarea', { cls: 'law', rows: d.text ? 5 : 3, value: d.text, placeholder: '第１条　この要綱は…（条・項・号の番号も文字で貼り付ける）', oninput: function (e) { set('text')(e); clearTimeout(tm); tm = setTimeout(look, 300); } })), read, src,
         h('div', { cls: 'row' }, GAS ? [url, btn('読み込む', function () { return call('importDoc', url.value.trim()).then(function (r) { if (S.docs.indexOf(d) < 0) throw new Error('作業が切り替わったので、読込みをやめました。'); record('ドキュメントを読み込む前'); d.text = r.text; delete d.src; if (!d.title) d.title = r.title; touched(); draw(); if (r.note) say(r.note, true); }); })] : null,
-          btn('この文書を外す', function () { if (d.text && !confirm('「' + (d.id || d.title || 'この文書') + '」を本文ごと外します。外す前の状態は「前の段階に戻る」に残ります。')) return; record('文書を外す前'); S.docs.splice(i, 1); touched(); draw(); })));
+          btn('この文書を外す', function () { if (d.text && !confirm('「' + (d.id || d.title || 'この文書') + '」を本文ごと外します。外す前の状態は「前の段階に戻る」に残ります。')) return;
+            const left = S.docs.filter(function (x) { return x !== d; }), L = strayRows(S.rules.concat(S.nums), left).filter(function (r) { return docOf(r, S.docs); });      // この文書を外すと、行き先のなくなる行
+            const all = L.length && confirm('条件表に、この文書の行が' + L.length + '行あります。この行も消しますか。\n\n「OK」：行も消す\n「キャンセル」：文書だけを外し、行は残す（後から「条件表」でまとめて消せます）');
+            record('文書を外す前'); S.docs = left; if (all) dropRows(S, L); touched(); draw(); })));
     });
     return [h('h2', {}, '条文を入れる'), h('p', { cls: 'lead' }, '点検する文書と、そこから引用している条例・規則を入れます。引用先は「参照だけ」にします。改正のときは旧版も入れて「旧版」で選ぶと、条ずれによる引用の直し忘れも調べます。'), list,
       h('div', { cls: 'row' }, btn('文書を足す', function () { S.docs.push({ id: '', title: '', text: '', prev: '', check: true }); draw(); }), S.docs.length ? null : [btn('見本で試す（期間）', function () { return trySample(SAMPLE); }), btn('見本で試す（金額）', function () { return trySample(SAMPLE2); })],
@@ -1999,7 +2014,7 @@ const VIEWS = {
       h('details', { open: REST ? '' : null, ontoggle: function (e) { REST = e.target.open; } }, h('summary', {}, 'そのほかの質問 ' + rest.length + '問（未回答' + none + '問）'), rest.map(card))];
   },
   条件表: function () {
-    const docs = S.docs.length ? need().res.docs : [], off = S.rules.filter(function (r) { return verifyRule(r, docs) !== 'OK'; }).concat(S.nums.filter(function (r) { return verifyNum(r, docs, consts(S.nprem)) !== 'OK'; })).map(function (r) { return r.ID || '（IDなし）'; });
+    const docs = S.docs.length ? need().res.docs : [], stray = strayRows(S.rules.concat(S.nums), docs), off = S.rules.filter(function (r) { return verifyRule(r, docs) !== 'OK'; }).concat(S.nums.filter(function (r) { return verifyNum(r, docs, consts(S.nprem)) !== 'OK'; })).filter(function (r) { return stray.indexOf(r) < 0; }).map(function (r) { return r.ID || '（IDなし）'; });
     const cards = S.rules.map(function (r, i) {
       const st = h('div', { cls: 'sub' }), box = h('div', { cls: 'item' }), ok = btn('', function () { r.済 = !r.済; chk(); });
       const edit = function (k, v) { r[k] = v; r.手 = true; r.済 = false; V = null; chk(); };      // 直したら、確認はやり直し
@@ -2025,6 +2040,12 @@ const VIEWS = {
     const premBox = function (L) { return L.map(function (p, i) { return h('div', { cls: 'row' }, h('input', { value: p.式, 'aria-label': '前提 ' + (i + 1), style: 'flex:1 1 320px', oninput: function (e) { p.式 = e.target.value; V = null; } }), h('span', { cls: 'sub' }, p.説明 || ''), btn('消す', function () { record('行を消す前'); L.splice(i, 1); V = null; draw(); })); }).concat([h('div', { cls: 'row' }, btn('前提を足す', function () { L.push({ 式: '', 説明: '' }); draw(); }))]); };
     return [h('h2', {}, '条件表'), h('p', { cls: 'lead' }, 'ここが間違っていると、検査結果も間違います。AIの下書きを原文と見比べて直してください。'),
       S.rules.length + S.nums.length ? h('div', { cls: 'row' }, btn('矛盾を検査する', function () { return inspect().then(function () { go('矛盾検査'); }); }, 'main')) : empty('まだ行がありません。AI確認で下書きを取り込むか、行を足してください。', 'AI確認'),
+      stray.length ? h('div', { cls: 'item err' }, h('p', { style: 'margin-top:0;font-weight:700' }, 'この作業に入っていない文書の行が' + stray.length + '行あり、矛盾検査に使いません（' + rowsByDoc(stray) + '）。'),
+        h('p', { cls: 'sub' }, '前に使った文書の行が残っているときは、まとめて消せます。文書の略称が違うだけのときは、消さずに、「条文」の略称か、行の「文書」を直してください。前提とAIの注には文書の名前が付いていないので、いっしょには消えません。'),
+        h('div', { cls: 'row' }, btn('この' + stray.length + '行をまとめて消す', function () {
+          const L = strayRows(S.rules.concat(S.nums), docs); if (!L.length) { draw(); return; }      // 開いた後に「文書」を直した行は消さない
+          if (!confirm(rowsByDoc(L) + 'を、条件表から消します。消す前の状態は「前の段階に戻る」に残ります。')) return;
+          record('行をまとめて消す前'); dropRows(S, L); touched(); draw(); say(L.length + '行を消しました。元に戻すときは、上の「前の段階に戻る」を使ってください。'); }))) : null,
       off.length ? h('p', { style: 'color:var(--red);font-weight:700' }, (S.rules.length + S.nums.length) + '行のうち' + off.length + '行（' + off.slice(0, 10).join('、') + (off.length > 10 ? 'など' : '') + '）は、式か原文に直すところがあり、矛盾検査に使いません。赤い印の行を直してください。') : null,
       S.notes.length ? [h('h3', {}, 'AIの注 ' + S.notes.length + '件'), h('p', { cls: 'sub' }, '式に書けなかった条件や、読み方の説明です。検査には使いません。矛盾検査の結果を読むときの参考にしてください。'), h('details', {}, h('summary', {}, '注を見る'), S.notes.map(function (t, i) { return h('div', { cls: 'row' }, h('span', { style: 'flex:1 1 320px' }, t), btn('消す', function () { record('行を消す前'); S.notes.splice(i, 1); draw(); })); }))] : null,
       h('h3', {}, '期間の規定'), cards, h('div', { cls: 'row' }, btn('期間の行を足す', function () { S.rules.push({ ID: 'R' + (S.rules.length + 1), 文書: '', 箇所: '', 主体: '', 行為: '', 対象: '', 区分: '義務', 条件: '', 開始: '', 終了: '', 覆う規定: '', 原文: '' }); draw(); })),
