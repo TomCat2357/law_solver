@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -696,6 +696,30 @@ test('検査に使っていない行と式の誤りを、条文の誤りと分�
   const f = X.tableFixes(D, R, [], [{ 式: '届出日 <= ', 説明: '' }], []);
   assert.deepStrictEqual(Array.from(f.rows, function (r) { return [r.level, r.kind, r.ids].join(' / '); }), ['表の直し / 検査していない行 / R2、R3', '表の直し / 検査していない行 / R4', '表の直し / 式の誤り / ']);
   assert.deepStrictEqual([f.use.length, f.nuse.length, f.unused], [1, 0, 3]);
+});
+test('行の文書が作業に入っていないときは、その名前を示して知らせる', function () {
+  const D = run(TBL[0]).docs, was = { 原文: '事業者は、次に掲げる日までに届け出なければならない' };
+  assert.strictEqual(X.verifyRule(row(Object.assign({}, was, { 文書: '条例' })), D), '要修正：文書「条例」がこの作業に入っていない');
+  assert.strictEqual(X.verifyRule(row(Object.assign({}, was, { 文書: '' })), D), '要修正：文書が空');
+  assert.strictEqual(X.verifyNum(nrow({ 文書: '条例' }), D, {}), '要修正：文書「条例」がこの作業に入っていない');
+  assert.strictEqual(X.verifyNum(nrow({ 文書: '' }), D, {}), '要修正：文書が空');
+});
+test('略称に全角の英数字があっても、AIの下書きの行と結びつける', function () {
+  const D = run(doc('第１条　届出は、受理した日から３日以内にする。', { id: '令和８年要綱' })).docs, o = { L: [], prem: [], notes: [], docs: D, K: ['ID', '文書', '箇所', '区分', '条件', '開始', '終了', '覆う規定', '原文'], key: '条件', at: [] };
+  X.mergeRows(o, [{ 条件: [{ ID: 'R1', 文書: '令和８年要綱', 箇所: '第1条', 区分: '義務', 終了: '受理日+3', 原文: '受理した日から3日以内にする' }] }]);
+  assert.strictEqual(X.verifyRule(o.L[0], D), 'OK'); assert.ok(X.sourceOf(o.L[0], D)); assert.strictEqual(X.strayRows(o.L, D).length, 0);
+});
+test('全角と半角だけが違う略称の文書が両方あるときは、同じ書き方の方に結びつける', function () {
+  const D = [{ id: '要綱Ａ' }, { id: '要綱A' }]; assert.deepStrictEqual([X.docOf({ 文書: '要綱A' }, D), X.docOf({ 文書: '要綱Ａ' }, D)], [D[1], D[0]]);
+});
+test('作業に入っていない文書の行を選ぶ。文書の欄が空の行は、書きかけなので選ばない', function () {
+  const L = [{ ID: 'R1', 文書: '条例' }, { ID: 'R2', 文書: 'A' }, { ID: 'R3', 文書: '' }, { ID: 'R4' }, { ID: 'R5', 文書: '規則' }, { ID: 'R6', 文書: '条例' }], g = X.strayRows(L, [{ id: 'A' }]);
+  assert.deepStrictEqual(Array.from(g, function (r) { return r.ID; }), ['R1', 'R5', 'R6']); assert.strictEqual(X.rowsByDoc(g), '「条例」2行、「規則」1行');
+});
+test('行をまとめて消すと、残る行のない依頼は、もう一度渡せるように戻す', function () {
+  const r = function (ID, d, mk) { return { ID: ID, 文書: d, 元: mk }; }, w = { rules: [r('R1', '条例', 'm1'), r('R2', 'A', 'm2'), r('R3', '条例', 'm2')], nums: [r('N1', '条例', 'm3'), r('N2', 'A')], done: { m1: 1, m2: 1, m3: 1, m4: 1 } };
+  X.dropRows(w, [w.rules[0], w.rules[2], w.nums[0]]);
+  assert.deepStrictEqual([w.rules.map(function (x) { return x.ID; }), w.nums.map(function (x) { return x.ID; })], [['R2'], ['N2']]); assert.deepStrictEqual(w.done, { m2: 1, m4: 1 });
 });
 test('一括出力の始めに、検査した範囲と、人が確かめるものの数を書く', function () {
   const r = run(doc('第１条　あ。\n第２条　第９条による。'));
