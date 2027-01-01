@@ -21,6 +21,7 @@ h2{font-size:21px;margin:0 0 4px}h2:focus{outline:none}h3{font-size:16px;margin:
 .btn.main{background:var(--blue);color:#fff}.btn.quiet{border-color:var(--line);color:var(--ink)}.btn:disabled{opacity:.5;cursor:default}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
 input,select,textarea{border:1px solid #8a95a3;border-radius:3px;background:#fff;padding:5px 8px}textarea{width:100%;resize:vertical;line-height:1.6}
+[aria-invalid=true]{border-color:var(--red);background:var(--redbg);box-shadow:0 0 0 1px var(--red)}.mend{margin:6px 0}.mend>div+div{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center;margin:6px 0}.mend .btn{text-align:left;overflow-wrap:anywhere}
 :focus-visible{outline:3px solid var(--blue);outline-offset:1px}
 label.f{display:block;font-size:13px;color:var(--sub)}label.f>input,label.f>select,label.f>textarea{display:block;width:100%;color:var(--ink);font-size:15px}
 .doc{border-top:1px solid var(--line);padding:14px 0}.grid{display:grid;grid-template-columns:140px minmax(0,1fr) 150px 120px;gap:10px}
@@ -1245,13 +1246,35 @@ function sourceOf(r, docs) {
   const from = m ? P.slice(0, i).map(show).concat(['']).join('\n').length + m.index : 0;
   return { caption: u.art ? u.art.caption : '', text: P.map(show).join('\n'), from: from, to: m ? from + m[0].length : 0 };
 }
-function verifyRule(r, docs) {
-  const e = [], d = docOf(r, docs), w = d && placeError(r, d);
-  if (!d) e.push(docError(r)); else if (w) e.push(w);
-  if (['義務', '努力義務', '権限', '禁止'].indexOf(r.区分) < 0) e.push('区分が不正');
-  if (!r.開始 && !r.終了) e.push('開始も終了も空');
-  try { if (r.条件) parseCond(r.条件); if (r.開始) parseDate(r.開始); if (r.終了) parseDate(r.終了); } catch (x) { e.push('式の誤り: ' + x.message); }
-  return e.length ? '要修正：' + e.join('、') : 'OK';
+/** 行の誤り。k は直す欄、t は知らせる文。read は、欄ごとの式の読み方 */
+function ruleErrors(r, docs) {
+  const e = placeErrors(r, docs); if (['義務', '努力義務', '権限', '禁止'].indexOf(r.区分) < 0) e.push({ k: ['区分'], t: '区分が不正' });
+  if (!r.開始 && !r.終了) e.push({ k: ['開始', '終了'], t: '開始も終了も空' });
+  return e.concat(exprErrors(r, ruleReads()));
+}
+function placeErrors(r, docs) { const d = docOf(r, docs), w = d && placeError(r, d); return !d ? [{ k: ['文書'], t: docError(r) }] : w ? [{ k: ['箇所', '原文'], t: w }] : []; }
+function exprErrors(r, read) { return Object.keys(read).reduce(function (e, k) { try { if (r[k]) read[k](r[k]); } catch (x) { e.push({ k: [k], t: '式の誤り: ' + x.message }); } return e; }, []); }
+const ruleReads = function () { return { 条件: parseCond, 開始: parseDate, 終了: parseDate }; };
+const verdict = function (e) { return e.length ? '要修正：' + e.map(function (x) { return x.t; }).join('、') : 'OK'; };
+function verifyRule(r, docs) { return verdict(ruleErrors(r, docs)); }
+/** 読めない式 s の直し方の候補。read で読めると確かめたものだけを、{ v: 式, t: 読み方の説明 } で返す。どの読み方が正しいかは、人が原文を見て決める */
+function mends(s, read) {
+  const ok = function (t) { try { read(t); return true; } catch (e) { return false; } }, out = []; if (!(s || '').trim() || ok(s)) return out;
+  const NAME = /([^\s()（）<>=＜＞＝≦≧≤≥+＋\-－−*＊×\/／÷,、]+?)(\s*でない)?(?=$|[\s()（）<>=＜＞＝≦≧≤≥+＋\-－−*＊×\/／÷,、])/g, OP = /(かつ|または|ならば)/;
+  ['分ける', '最後だけ', '名前'].forEach(function (mode) {
+    const why = []; let t = s.trim().replace(NAME, function (x, n, not, at, all) {
+      const q = n.replace(/^([^\d０-９].*?)の?(\d+)分の(\d+)$/, '$1 * $3/$2').replace(/^([^\d０-９].*?)の?(\d+(?:\.\d+)?)([%％割倍])$/, function (y, a, b, u) { return a + ' * ' + b + (u === '倍' ? '' : u === '割' ? '/10' : '/100'); });
+      if (q !== n) { why.push('割合を掛け算で書く'); return q + (not || ''); }
+      const L = n.split(OP); if (L.length < 3 || L.length === 3 && !L[0] && !L[2]) return x;
+      if (mode === '名前') { const w = n.replace(/または/g, '又は'); why.push('「' + w + '」という、1つの名前として読む'); return w + (not ? ' でない' : ''); }
+      const and = L.every(function (w) { return w !== 'または' && w !== 'ならば'; }), edge = (and ? /(?:^|[(（]|\sかつ)$/ : /(?:^|[(（])$/).test(all.slice(0, at).trimEnd()) && (and ? /^(?:$|[)）]|かつ\s)/ : /^(?:$|[)）])/).test(all.slice(at + x.length).trimStart());
+      const body = L.join(' '), loose = not && mode === '最後だけ'; why.push('「' + uniq(L.filter(function (w, i) { return i % 2; })).join('」「') + '」で、別々の条件に分けて読む' + (!not ? '' : loose ? '（「でない」は、最後の条件だけにかかる）' : '（「でない」は、全体にかかる）'));
+      const inner = loose ? body + ' でない' : body; return (edge && (loose || !not) ? inner : '(' + inner + ')') + (not && !loose ? ' でない' : '');
+    });
+    const gap = t.split(/[(（]/).length - t.split(/[)）]/).length; if (gap > 0 && !ok(t)) { t += new Array(gap + 1).join(')'); why.push('括弧を閉じる'); }
+    if (ok(t) && !out.some(function (o) { return o.v === t; })) out.push({ v: t, t: uniq(why).join('。') });
+  });
+  return out;
 }
 
 // ───────── 8. 条件式の読み取り ─────────
@@ -1738,13 +1761,12 @@ function nparser(s, C) {
   return { num: function () { return end(sum()); }, cond: function () { return end(imp()); } };
 }
 const NK = ['ID', '文書', '箇所', '項目', '単位', '区分', '条件', '式', '原文'], NKUBUN = ['算定', '上限', '下限', '基準'];
-function verifyNum(r, docs, C) {
-  const e = [], d = docOf(r, docs), w = d && placeError(r, d);
-  if (!d) e.push(docError(r)); else if (w) e.push(w);
-  if (!r.項目) e.push('項目が空'); if (NKUBUN.indexOf(r.区分) < 0) e.push('区分が不正'); if (!r.式) e.push('式が空');
-  try { if (r.条件) nparser(r.条件, C).cond(); if (r.式) { if (r.区分 === '基準') nparser(r.式, C).cond(); else nparser(r.式, C).num(); } } catch (x) { e.push('式の誤り: ' + x.message); }
-  return e.length ? '要修正：' + e.join('、') : 'OK';
+const numReads = function (r, C) { const cond = function (t) { return nparser(t, C).cond(); }; return { 条件: cond, 式: r.区分 === '基準' ? cond : function (t) { return nparser(t, C).num(); } }; };
+function numErrors(r, docs, C) {
+  const e = placeErrors(r, docs); if (!r.項目) e.push({ k: ['項目'], t: '項目が空' }); if (NKUBUN.indexOf(r.区分) < 0) e.push({ k: ['区分'], t: '区分が不正' }); if (!r.式) e.push({ k: ['式'], t: '式が空' });
+  return e.concat(exprErrors(r, numReads(r, C)));
 }
+function verifyNum(r, docs, C) { return verdict(numErrors(r, docs, C)); }
 
 // ───────── N2b. 条件表の行と原文の突き合わせ（数字・境目・日数・文末。意味は見ない） ─────────
 const MONTH = '(?:か|箇|ヶ|ケ|カ|ヵ)?月', FLIP = { '<': '>', '>': '<', '<=': '>=', '>=': '<=', '=': '=' }, NEG = { '<': '>=', '>': '<=', '<=': '>', '>=': '<' };
@@ -2149,7 +2171,7 @@ async function writeWork(who, m, store, force) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2027-01-01g';
+const VERSION = '2027-01-01h';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -2341,31 +2363,46 @@ const VIEWS = {
       h('details', { open: REST ? '' : null, ontoggle: function (e) { REST = e.target.open; } }, h('summary', {}, 'そのほかの質問 ' + rest.length + '問（未回答' + none + '問）'), rest.map(card))];
   },
   条件表: function () {
-    const docs = S.docs.length ? need().res.docs : [], T = cur(), stray = strayRows(T.rules.concat(T.nums), docs), off = T.rules.filter(function (r) { return verifyRule(r, docs) !== 'OK'; }).concat(T.nums.filter(function (r) { return verifyNum(r, docs, consts(T.nprem)) !== 'OK'; })).filter(function (r) { return stray.indexOf(r) < 0; }).map(function (r) { return r.ID || '（IDなし）'; });
-    const odds = [[T.rules, T.prem, verifyRule], [T.nums, T.nprem, verifyNum]].reduce(function (z, k) { return z.concat(k[0].filter(function (r) { return !r.済 && k[2](r, docs, consts(k[1])) === 'OK' && misread(r, docs, k[0], k[1]).length; })); }, []).map(function (r) { return r.ID || '（IDなし）'; });
-    const cards = T.rules.map(function (r) {
-      const st = h('div', { cls: 'sub' }), box = h('div', { cls: 'item' }), ok = btn('', function () { r.済 = !r.済; chk(); });
-      const edit = function (k, v) { r[k] = v; r.手 = true; r.済 = false; r.合 = rowFits(r, docs); V = null; chk(); };      // 直したら、確認はやり直し
-      const chk = function () { const v = verifyRule(r, docs), w = v === 'OK' ? misread(r, docs, T.rules, T.prem) : []; ok.textContent = r.済 ? '確認済みを取り消す' : '原文と見比べて確認した'; st.textContent = (w.length ? '原文と合わないおそれ：' + w.join('。') : v === 'OK' ? '式は読め、原文との食い違いは見つかりませんでした' : v) + (r.済 ? '。人が確認済み' : '。人の確認がまだです'); st.style.color = w.length && !r.済 ? 'var(--red)' : ''; box.className = 'item ' + (v !== 'OK' ? 'err' : r.済 ? 'ok' : 'warn'); };
-      const inp = function (k, cls, ph) { return h('label', { cls: 'f ' + (cls || '') }, k, h('input', { value: r[k] || '', placeholder: ph || '', oninput: function (e) { edit(k, e.target.value); } })); };
-      const sel = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, ['義務', '努力義務', '権限', '禁止'].map(function (o) { const x = h('option', {}, o); if (r.区分 === o) x.selected = true; return x; }));
-      box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('主体'), inp('行為'), inp('対象'), inp('覆う規定', '', '例：R2,R3'), inp('開始', '', '縦覧満了日+1'), inp('終了', '', '完了告示日'), inp('条件', 'span2', '事後調査あり かつ 廃止 でない')),
-        h('label', { cls: 'f', style: 'margin-top:6px' }, '原文', h('textarea', { cls: 'law', rows: 2, value: r.原文 || '', oninput: function (e) { edit('原文', e.target.value); } })), st,
-        h('div', { cls: 'row' }, ok, btn('この行を消す', function () { record('行を消す前'); S.rules.splice(S.rules.indexOf(r), 1); V = null; draw(); })));
+    const docs = S.docs.length ? need().res.docs : [], T = cur(), stray = strayRows(T.rules.concat(T.nums), docs), names = function (L) { return L.length + '行（' + L.slice(0, 10).map(function (r) { return r.ID || '（IDなし）'; }).join('、') + (L.length > 10 ? 'など' : '') + '）は、'; };
+    const both = [[T.rules, T.prem, verifyRule], [T.nums, T.nprem, verifyNum]], pickRows = function (fn) { return both.reduce(function (z, k) { const C = consts(k[1]); return z.concat(k[0].filter(function (r) { return stray.indexOf(r) < 0 && fn(r, k, k[2](r, docs, C)); })); }, []); };
+    /** 直すところのある行のまとめ。行を直している間も、数を合わせる */
+    const sum = h('div'); let sumTimer = 0; const sumUp = function () {
+      const red = function (t) { return h('p', { style: 'color:var(--red);font-weight:700' }, t); }, off = pickRows(function (r, k, v) { return v !== 'OK'; }), odds = pickRows(function (r, k, v) { return !r.済 && v === 'OK' && misread(r, docs, k[0], k[1]).length; });
+      sum.replaceChildren.apply(sum, [off.length ? red((T.rules.length + T.nums.length) + '行のうち' + names(off) + '直すところがあり、矛盾検査に使いません。下の赤い枠の欄を、その場で書き換えてください。') : null, odds.length ? red(names(odds) + '式や区分が原文と合わないおそれがあります。行の下の赤い字を見て、原文と見比べてください。矛盾検査には使います。') : null].filter(Boolean));
+    }; sumUp();
+    /** 行の1枚。o は、期間と金額で違うところ（欄、区分、誤りの調べ方、式の読み方） */
+    const rowCard = function (r, o) {
+      const st = h('div', { cls: 'sub' }), fix = h('div'), box = h('div', { cls: 'item' }), F = {}, ok = btn('', function () { r.済 = !r.済; chk(); });
+      const edit = function (k, v) { r[k] = v; r.手 = true; r.済 = false; r.合 = rowFits(r, docs); V = null; chk(); clearTimeout(sumTimer); sumTimer = setTimeout(sumUp, 300); };      // 直したら、確認はやり直し
+      const chk = function () {
+        const E = o.errors(r), bad = E.length > 0, w = bad ? [] : misread(r, docs, o.list, o.prem), done = r.済 && !bad, read = o.reads(r);      // 読めない行は、確認済みにしない
+        ok.disabled = bad; ok.textContent = done ? '確認済みを取り消す' : '原文と見比べて確認した'; st.style.color = bad || w.length && !done ? 'var(--red)' : ''; box.className = 'item ' + (bad ? 'err' : done ? 'ok' : 'warn');
+        st.textContent = bad ? verdict(E) + '。赤い枠の欄を直すと、確認済みにできます' : (w.length ? '原文と合わないおそれ：' + w.join('。') : '式は読め、原文との食い違いは見つかりませんでした') + (done ? '。人が確認済み' : '。人の確認がまだです');
+        Object.keys(F).forEach(function (k) { redden(F[k], E.some(function (e) { return e.k.indexOf(k) >= 0; })); });
+        fix.replaceChildren.apply(fix, Object.keys(read).map(function (k) { return r[k] ? mendBox(k, r[k], read[k], function (v) { F[k].value = v; edit(k, v); F[k].focus(); }) : null; }).filter(Boolean));
+      };
+      const inp = function (k, cls, ph) { return h('label', { cls: 'f ' + (cls || '') }, k, F[k] = h('input', { value: r[k] || '', placeholder: ph || '', oninput: function (e) { edit(k, e.target.value); } })); };
+      F.区分 = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, o.kinds.map(function (t) { const x = h('option', {}, t); if (r.区分 === t) x.selected = true; return x; }));
+      F.原文 = h('textarea', { cls: 'law', rows: 2, value: r.原文 || '', oninput: function (e) { edit('原文', e.target.value); } });
+      box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', F.区分), o.more.map(function (a) { return inp.apply(null, a); })), h('label', { cls: 'f', style: 'margin-top:6px' }, '原文', F.原文), st, fix,
+        h('div', { cls: 'row' }, ok, btn('この行を消す', function () { record('行を消す前'); o.all.splice(o.all.indexOf(r), 1); V = null; draw(); })));
       chk(); return box;
-    });
-    const ncards = T.nums.map(function (r) {
-      const st = h('div', { cls: 'sub' }), box = h('div', { cls: 'item' }), ok = btn('', function () { r.済 = !r.済; chk(); });
-      const edit = function (k, v) { r[k] = v; r.手 = true; r.済 = false; r.合 = rowFits(r, docs); V = null; chk(); };      // 直したら、確認はやり直し
-      const chk = function () { const v = verifyNum(r, docs, consts(T.nprem)), w = v === 'OK' ? misread(r, docs, T.nums, T.nprem) : []; ok.textContent = r.済 ? '確認済みを取り消す' : '原文と見比べて確認した'; st.textContent = (w.length ? '原文と合わないおそれ：' + w.join('。') : v === 'OK' ? '式は読め、原文との食い違いは見つかりませんでした' : v) + (r.済 ? '。人が確認済み' : '。人の確認がまだです'); st.style.color = w.length && !r.済 ? 'var(--red)' : ''; box.className = 'item ' + (v !== 'OK' ? 'err' : r.済 ? 'ok' : 'warn'); };
-      const inp = function (k, cls, ph) { return h('label', { cls: 'f ' + (cls || '') }, k, h('input', { value: r[k] || '', placeholder: ph || '', oninput: function (e) { edit(k, e.target.value); } })); };
-      const sel = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, NKUBUN.map(function (o) { const x = h('option', {}, o); if (r.区分 === o) x.selected = true; return x; }));
-      box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('項目', '', '補助額'), inp('単位', '', '円'), inp('条件', 'span2', '設置費 > 50000 かつ 設置費 <= 100000'), inp('式', 'span2', '小さい方(設置費 * 1/2, 40000)')),
-        h('label', { cls: 'f', style: 'margin-top:6px' }, '原文', h('textarea', { cls: 'law', rows: 2, value: r.原文 || '', oninput: function (e) { edit('原文', e.target.value); } })), st,
-        h('div', { cls: 'row' }, ok, btn('この行を消す', function () { record('行を消す前'); S.nums.splice(S.nums.indexOf(r), 1); V = null; draw(); })));
-      chk(); return box;
-    });
-    const premBox = function (L, all) { return L.map(function (p, i) { return h('div', { cls: 'row' }, h('input', { value: p.式, 'aria-label': '前提 ' + (i + 1), style: 'flex:1 1 320px', oninput: function (e) { p.式 = e.target.value; p.手 = true; delete p.元; V = null; } }), h('span', { cls: 'sub' }, p.説明 || ''), btn('消す', function () { record('行を消す前'); all.splice(all.indexOf(p), 1); V = null; draw(); })); }).concat([h('div', { cls: 'row' }, btn('前提を足す', function () { all.push({ 式: '', 説明: '', 手: true }); draw(); }))]); };
+    };
+    const cards = T.rules.map(function (r) { return rowCard(r, { list: T.rules, all: S.rules, prem: T.prem, kinds: ['義務', '努力義務', '権限', '禁止'], errors: function (r) { return ruleErrors(r, docs); }, reads: ruleReads,
+      more: [['主体'], ['行為'], ['対象'], ['覆う規定', '', '例：R2,R3'], ['開始', '', '縦覧満了日+1'], ['終了', '', '完了告示日'], ['条件', 'span2', '事後調査あり かつ 廃止 でない']] }); });
+    const ncards = T.nums.map(function (r) { return rowCard(r, { list: T.nums, all: S.nums, prem: T.nprem, kinds: NKUBUN, errors: function (r) { return numErrors(r, docs, consts(T.nprem)); }, reads: function (r) { return numReads(r, consts(T.nprem)); },
+      more: [['項目', '', '補助額'], ['単位', '', '円'], ['条件', 'span2', '設置費 > 50000 かつ 設置費 <= 100000'], ['式', 'span2', '小さい方(設置費 * 1/2, 40000)']] }); });
+    const premBox = function (L, all, key) {
+      return L.map(function (p, i) {
+        const st = h('div', { cls: 'sub', style: 'color:var(--red)' }), fix = h('div'), e = h('input', { value: p.式, 'aria-label': '前提 ' + (i + 1), style: 'flex:1 1 320px', oninput: function (x) { set(x.target.value); } });
+        const read = function (t) { if (!premOk({ 式: t }, key, consts(L.filter(function (x) { return x !== p; })))) throw new Error(); }, set = function (v) { p.式 = v; p.手 = true; delete p.元; V = null; chk(); };
+        const chk = function () {
+          let bad = false; try { if ((p.式 || '').trim()) read(p.式); } catch (x) { bad = true; } redden(e, bad); st.textContent = bad ? '要修正：この式は読めないので、矛盾検査に使えません' : '';
+          const m = bad && mendBox('前提', p.式, read, function (v) { e.value = v; set(v); e.focus(); }); fix.replaceChildren.apply(fix, m ? [m] : []);
+        }; chk();
+        return h('div', {}, h('div', { cls: 'row' }, e, h('span', { cls: 'sub' }, p.説明 || ''), btn('消す', function () { record('行を消す前'); all.splice(all.indexOf(p), 1); V = null; draw(); })), st, fix);
+      }).concat([h('div', { cls: 'row' }, btn('前提を足す', function () { all.push({ 式: '', 説明: '', 手: true }); draw(); }))]);
+    };
     return [h('h2', {}, '条件表'), h('p', { cls: 'lead' }, 'ここが間違っていると、検査結果も間違います。AIの下書きを原文と見比べて直してください。'), lagNote(T),
       T.rules.length + T.nums.length ? h('div', { cls: 'row' }, btn('矛盾を検査する', function () { return inspect().then(function () { go('矛盾検査'); }); }, 'main')) : empty('まだ行がありません。AI確認で下書きを取り込むか、行を足してください。', 'AI確認'), clearRow(),
       stray.length ? h('div', { cls: 'item err' }, h('p', { style: 'margin-top:0;font-weight:700' }, 'この作業に入っていない文書の行が' + stray.length + '行あり、矛盾検査に使いません（' + rowsByDoc(stray) + '）。'),
@@ -2374,13 +2411,12 @@ const VIEWS = {
           const L = strayRows(S.rules.concat(S.nums), docs); if (!L.length) { draw(); return; }      // 開いた後に「文書」を直した行は消さない
           if (!confirm(rowsByDoc(L) + 'を、条件表から消します。消す前の状態は「前の段階に戻る」に残ります。')) return;
           record('行をまとめて消す前'); dropRows(S, L); touched(); draw(); say(L.length + '行を消しました。元に戻すときは、上の「前の段階に戻る」を使ってください。'); }))) : null,
-      off.length ? h('p', { style: 'color:var(--red);font-weight:700' }, (T.rules.length + T.nums.length) + '行のうち' + off.length + '行（' + off.slice(0, 10).join('、') + (off.length > 10 ? 'など' : '') + '）は、式か原文に直すところがあり、矛盾検査に使いません。赤い印の行を直してください。') : null,
-      odds.length ? h('p', { style: 'color:var(--red);font-weight:700' }, odds.length + '行（' + odds.slice(0, 10).join('、') + (odds.length > 10 ? 'など' : '') + '）は、式や区分が原文と合わないおそれがあります。行の下の赤い字を見て、原文と見比べてください。矛盾検査には使います。') : null,
+      sum,
       T.notes.length ? [h('h3', {}, 'AIの注 ' + T.notes.length + '件'), h('p', { cls: 'sub' }, '式に書けなかった条件や、読み方の説明です。検査には使いません。矛盾検査の結果を読むときの参考にしてください。'), h('details', {}, h('summary', {}, '注を見る'), T.notes.map(function (t) { return h('div', { cls: 'row' }, h('span', { style: 'flex:1 1 320px' }, t), btn('消す', function () { record('行を消す前'); S.notes.splice(S.notes.indexOf(t), 1); delete S.nfrom[t]; draw(); })); }))] : null,
       h('h3', {}, '期間の規定'), cards, h('div', { cls: 'row' }, btn('期間の行を足す', function () { S.rules.push({ ID: 'R' + (T.rules.length + 1), 文書: '', 箇所: '', 主体: '', 行為: '', 対象: '', 区分: '義務', 条件: '', 開始: '', 終了: '', 覆う規定: '', 原文: '' }); draw(); })),
-      h('h3', {}, '期間の前提'), h('p', { cls: 'sub' }, '日の前後関係と、日が来ない場合を書きます。例：縦覧満了日 = 公告日+29　／　廃止 ならば 発生(完了告示日) でない'), premBox(T.prem, S.prem),
+      h('h3', {}, '期間の前提'), h('p', { cls: 'sub' }, '日の前後関係と、日が来ない場合を書きます。例：縦覧満了日 = 公告日+29　／　廃止 ならば 発生(完了告示日) でない'), premBox(T.prem, S.prem, '条件'),
       h('h3', {}, '金額・基準値の規定'), h('p', { cls: 'sub' }, '算定（額の計算方法）、上限、下限、基準（対象になる範囲）に分けます。文書が違っても、同じものは同じ「項目」の名前にすると比べられます。'), ncards, h('div', { cls: 'row' }, btn('金額・基準値の行を足す', function () { S.nums.push({ ID: 'N' + (T.nums.length + 1), 文書: '', 箇所: '', 項目: '', 単位: '円', 区分: '算定', 条件: '', 式: '', 原文: '' }); draw(); })),
-      h('h3', {}, '数値の前提'), h('p', { cls: 'sub' }, '決まっている率や、数量の大小関係を書きます。例：補助率 = 1/2　／　補助対象経費 <= 設置費'), premBox(T.nprem, S.nprem)];
+      h('h3', {}, '数値の前提'), h('p', { cls: 'sub' }, '決まっている率や、数量の大小関係を書きます。例：補助率 = 1/2　／　補助対象経費 <= 設置費'), premBox(T.nprem, S.nprem, '数値')];
   },
   矛盾検査: function () {
     if (S.docs.length) need(); const C = cur(); if (!C.rules.length && !C.nums.length) return [h('h2', {}, '矛盾検査'), lagNote(C), empty('条件表がまだありません。', '条件表')];
@@ -2461,6 +2497,13 @@ function lawBox(label, units, word) {
       const m = word && word.length > 1 ? placeIn(b.text, word) : null;
       d.append(h('div', { style: 'margin-top:10px' }, h('b', {}, nm(b.doc), ' ' + b.at), b.caption ? '（' + b.caption + '）' : '', h('blockquote', { cls: 'law' }, m ? [b.text.slice(0, m.index), h('mark', {}, m[0]), b.text.slice(m.index + m[0].length)] : b.text)));
     }); } }, h('summary', {}, label)); return d;
+}
+/** 直すところのある欄を、赤い枠にする */
+function redden(e, bad) { if (bad) e.setAttribute('aria-invalid', 'true'); else e.removeAttribute('aria-invalid'); }
+/** 読めない式の、直し方の候補。選ぶと put で欄に入れる */
+function mendBox(k, s, read, put) {
+  const L = mends(s, read); return !L.length ? null : h('div', { cls: 'mend' }, h('div', { cls: 'sub' }, '「' + k + '」の直し方の候補です。原文に合うものを押すと、欄に入ります。'),
+    L.map(function (m) { return h('div', {}, btn(m.v, function () { record('式を直す前'); put(m.v); }), h('span', { cls: 'sub' }, m.t)); }));
 }
 function table(head, rows, cls) { return h('div', { cls: cls || 'wide' }, h('table', {}, h('thead', {}, h('tr', {}, head.map(function (x) { return h('th', {}, x); }))), h('tbody', {}, rows.map(function (r) { return h('tr', {}, r.map(function (c) { return h('td', {}, c || ''); })); })))); }
 function copy(t) { return navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(t).catch(old) : Promise.resolve(old()); function old() { const a = h('textarea', { value: t }); document.body.append(a); a.select(); const ok = document.execCommand('copy'); a.remove(); if (!ok) throw new Error('コピーできませんでした。「渡す文を見る」から選んでコピーしてください。'); } }
@@ -2583,7 +2626,7 @@ function band(r) {
 function sheetBtn() { return btn('スプレッドシートに書き出す', function () { return call('exportSheet', (S.name || '例規チェック') + ' 結果', tables()).then(function (u) { const m = $('#msg'); say(''); m.append('書き出しました。', h('a', { href: u, target: '_blank', rel: 'noopener' }, 'スプレッドシートを開く')); }); }); }
 function tables() {
   const docs = A.res.docs, W = cur(), C = consts(W.nprem), T = todo(), first = {}, H = ['文書', '箇所', '問い', 'AIの回答', '根拠', '理由', '機械検証', '人の判断'], qa = function (q) { const a = S.ans[q.key] || {}; return [q.doc, q.at, q.ask, a.answer, a.quote, a.reason, a.check, S.human[q.key]]; }; T.forEach(function (x) { first[x.q.key] = 1; });
-  const list = function (L, K, fn) { return [K.concat(['機械の点検', '人の確認'])].concat(L.map(function (r) { return K.map(function (k) { return r[k]; }).concat([fn(r), r.済 ? '確認済' : '']); })); };
+  const list = function (L, K, fn) { return [K.concat(['機械の点検', '人の確認'])].concat(L.map(function (r) { return K.map(function (k) { return r[k]; }).concat([fn(r), r.済 && !/^要修正/.test(fn(r)) ? '確認済' : '']); })); };
   const check = function (L, prem, fn) { return function (r) { const v = fn(r), w = v === 'OK' ? misread(r, docs, L, prem) : []; return w.length ? '原文と合わないおそれ：' + w.join('。') : v; }; };
   return [{ name: TODO, rows: [['見る理由'].concat(H)].concat(T.map(function (x) { return [x.why].concat(qa(x.q)); })) },
     { name: '矛盾検査', rows: [['判定', '種類', '規定', '内容', '起こる例', '起こらないなら足す前提']].concat(!V ? [['', '', '', 'まだ検査していません', '', '']] : V.rows.map(function (r) { return [r.level, r.kind, r.ids, r.msg, r.ex, (r.fix || []).join('　')]; })) },

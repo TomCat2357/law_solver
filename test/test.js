@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks', 'ruleErrors', 'numErrors', 'mends'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -1859,7 +1859,7 @@ console.log('条文の貼り直し');
 /** 画面の側も含めて動かす。画面の部品は作らず、計算と取込みだけを試す */
 const app = function () {
   const c = vm.createContext({ TextDecoder, console, setTimeout, clearTimeout, document: {}, window: {} });
-  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, navNums: typeof navNums === "undefined" ? null : navNums, peek: typeof peek === "undefined" ? null : peek, nonav: function () { nav = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
+  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, sheets: tables, navNums: typeof navNums === "undefined" ? null : navNums, peek: typeof peek === "undefined" ? null : peek, nonav: function () { nav = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
   const T = c.T; T.nonav(); T.S = T.fresh(); T.S.docs = [{ id: '要綱', title: '甲市要綱', text: '', prev: '', check: true }];
   T.put = function (t) { T.S.docs[0].text = t; T.touched(); T.analyze(); };
   T.answer = function (k) { return JSON.stringify(T.A.Q.map(function (q) { return { id: q.id, answer: q.options[k || 0], quote: q.material.replace(/\s/g, '').slice(0, 15), reason: '理由' }; })); };
@@ -1996,6 +1996,44 @@ test('画面を開かなくても、左の件数を計算する。作業の中�
   assert.strictEqual(of().AI確認, '0/2'); assert.strictEqual(of().指摘, 0);
   T.analyze(); T.take(T.answer()); assert.strictEqual(of().AI確認, '2/2');
   T.S.docs[0].text = ''; T.touched(); T.peek(); assert.strictEqual(of().AI確認, '');
+});
+
+console.log('条件表の式を直す');
+const KI = '第８条　申請者は、交付決定の内容に不服があるときは、通知を受領した日から起算して７日を経過する日までに、申請の取下げをすることができる。\n';
+const rKi = function (o) { return Object.assign({ ID: 'R5', 文書: 'A', 箇所: '第8条', 主体: '申請者', 行為: '取下げ', 対象: '', 区分: '権限', 条件: '不服あり', 開始: '通知受領日', 終了: '通知受領日+6', 覆う規定: '', 原文: '通知を受領した日から起算して7日を経過する日までに' }, o); };
+const errs = function (L) { return Array.from(L, function (e) { return Array.from(e.k).join('・') + '：' + e.t; }); }, mend = function (s, fn) { return Array.from(X.mends(s, fn || X.parseCond), function (m) { return m.v; }); };
+test('行の誤りが、どの欄のものかを示す', function () {
+  const d = run(doc(KI)).docs, e = function (o) { return errs(X.ruleErrors(rKi(o), d)); };
+  assert.deepStrictEqual(e({}), []);
+  assert.match(e({ 条件: '修正または条件付きの決定 かつ 不服あり' }).join(), /^条件：式の誤り: 「または」の前後/);
+  assert.match(e({ 終了: '通知受領日+' }).join(), /^終了：式の誤り/);
+  assert.deepStrictEqual(e({ 開始: '', 終了: '' }), ['開始・終了：開始も終了も空']);
+  assert.match(e({ 文書: 'B' }).join(), /^文書：/); assert.match(e({ 原文: '通知を受けた日から起算して10日以内に' }).join(), /^箇所・原文：原文がその箇所にない/);
+  assert.strictEqual(e({ 条件: 'あかつい', 開始: 'うまたは' }).length, 2);
+});
+test('金額の行の誤りも、どの欄のものかを示す', function () {
+  const d = run(doc('第２条　補助額は、設置費の２分の１とする。\n')).docs, r = { ID: 'N1', 文書: 'A', 箇所: '第2条', 項目: '', 単位: '円', 区分: '算定', 条件: '', 式: '設置費の2分の1', 原文: '設置費の2分の1とする' };
+  assert.deepStrictEqual(errs(X.numErrors(r, d, {})).map(function (x) { return x.split('：')[0]; }), ['項目', '式']);
+});
+test('「または」がつながった条件は、2つの条件と1つの名前の、両方の候補を出す。意味のまとまりは変えない', function () {
+  assert.deepStrictEqual(mend('修正または条件付きの決定 かつ 不服あり かつ 市長特認期日 でない'), ['(修正 または 条件付きの決定) かつ 不服あり かつ 市長特認期日 でない', '修正又は条件付きの決定 かつ 不服あり かつ 市長特認期日 でない']);
+  assert.deepStrictEqual(mend('中止または廃止'), ['中止 または 廃止', '中止又は廃止']);
+  assert.deepStrictEqual(mend('調査ありかつ廃止 かつ 届出あり'), ['調査あり かつ 廃止 かつ 届出あり']);
+});
+test('つながった条件の後に「でない」があるときは、どちらにかかる読み方も候補にする', function () {
+  assert.deepStrictEqual(mend('調査ありかつ廃止でない'), ['(調査あり かつ 廃止) でない', '調査あり かつ 廃止 でない']);
+});
+test('割合と、閉じ忘れた括弧の候補を出す。日付に「または」は使えないので、名前だけを候補にする', function () {
+  const num = function (s) { return X.nparser(s, {}).num(); };
+  assert.deepStrictEqual(mend('設置費の2分の1', num), ['設置費 * 1/2']); assert.deepStrictEqual(mend('小さい方(設置費の3割, 40000', num), ['小さい方(設置費 * 3/10, 40000)']); assert.deepStrictEqual(mend('設置費の80%', num), ['設置費 * 80/100']);
+  assert.deepStrictEqual(mend('(中止 または 廃止'), ['(中止 または 廃止)']); assert.deepStrictEqual(mend('修正または変更の通知日+6', X.parseDate), ['修正又は変更の通知日+6']);
+});
+test('読める式と、直し方の分からない式には、候補を出さない', function () {
+  assert.deepStrictEqual(mend('中止 または 廃止'), []); assert.deepStrictEqual(mend('かつ 廃止'), []); assert.deepStrictEqual(mend(''), []);
+});
+test('式が読めない行は、確認済みと書き出さない', function () {
+  const T = ready(), last = function () { const t = T.sheets().filter(function (x) { return x.name === '条件表'; })[0].rows[1]; return t[t.length - 1]; };
+  T.S.rules[0].済 = true; assert.strictEqual(last(), '確認済'); T.S.rules[0].条件 = '中止または廃止'; assert.strictEqual(last(), '');
 });
 
 (async function () {
