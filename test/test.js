@@ -625,6 +625,41 @@ test('全部の質問を1つの文にまとめ、同じ条文は1回だけ載せ
   o.Q.forEach(function (q) { assert.strictEqual(only1.split(q.id + ' | A ' + q.at).length, 2, q.id); });
   assert.strictEqual(only1.split('この要綱は、補助金の交付について定める。').length, 2); assert.ok(only1.indexOf('[A 第2条第2項] 前項の額は') > 0 && only1.indexOf('\n(1) 設置に要する費用') > 0);
 });
+test('「規定による通知（第2条第2項の規定により…に限る。）」の括弧の中は、外の文書の条ではない', function () {
+  const to = function (t) { const r = run(doc('第１条　あ。\n第２条　い。\n２　う。\n第３条　' + t)); return Array.from(r.every.filter(function (x) { return x.at === '第3条' && x.raw === '第2条第2項'; }), function (x) { return x.to + (x.law || ''); }).join(); };
+  assert.strictEqual(to('申請者は、第１条の規定による通知（第２条第２項の規定により修正したものに限る。）を受ける。'), 'A 第2条');
+  assert.strictEqual(to('市は、第１条の規定に基づく契約（第２条第２項の規定により締結したものを除く。）を結ぶ。'), 'A 第2条');
+  // 本物の外部文書は、外部のまま
+  ['国の指針（第２条第２項を除く。）による。', '国の通知（第２条第２項に限る。）による。', '国の指針第２条第２項による。', '甲法に基づく政令（第２条第２項を除く。）による。', '甲法に基づく通知第２条第２項による。'].forEach(function (t) { assert.match(to(t), /対象外/, t); });
+});
+test('二重の定義の質問には、両方の条文を渡す', function () {
+  const o = ask('（目的）\n第１条　家庭用の電気柵（以下「電気柵」という。）の購入に補助する。\n（定義）\n第２条　この要綱において、次の各号に掲げる用語の意義は、当該各号に定めるところによる。\n(1)　電気柵　電流を流す柵をいう。\n第３条　電気柵の額は、別に定める。'), q = o.Q.filter(function (x) { return x.kind === '指摘の確認'; });
+  assert.strictEqual(q.length, 1); assert.deepStrictEqual(Array.from(q[0].units, function (x) { return x.u.at; }), ['第2条', '第1条']);
+  assert.strictEqual(X.verifyAnswer(q[0], { answer: '問題あり', quote: '家庭用の電気柵（以下「電気柵」という。）' }), 'OK');
+});
+const FIT = '（目的）\n第１条　この要綱は、柵の購入に対する補助について定める。\n（対象）\n第２条　補助の対象は、交付決定の後に購入し、第４条の指導を受けた柵に限る。\n（申請）\n第３条　申請者は、申請書を市長に提出しなければならない。\n（指導）\n第４条　交付対象者は、第２条の柵について指導を受けなければならない。\n（報告）\n第５条　事業が完了したとき（廃止を届け出た場合を除く。）又は年度が終了したときは、報告書を提出すること。\n（委任）\n第６条　必要な事項は、局長が定める。\n附　則\nこの要綱は、令和６年度の補助金から適用する。';
+const fit = function (o) { return o.Q.filter(function (q) { return q.kind === 'かみ合わせの確認'; }); }, view = function (q) { return q.at + q.ask.slice(0, 4); };
+test('条どうしのかみ合わせを、条ごとに見方を分けて聞く。委任や附則は聞かない', function () {
+  const L = fit(ask(FIT)).map(view);
+  ['第2条【順番', '第2条【対象', '第4条【順番', '第5条【読み方'.slice(0, 7), '第5条【経過'].forEach(function (x) { assert.ok(L.some(function (y) { return y.indexOf(x) === 0; }), x + ' : ' + L); });
+  assert.ok(!L.some(function (x) { return /^(?:第1条|第6条|附則)/.test(x); }), String(L)); assert.strictEqual(new Set(L).size, L.length);
+  assert.strictEqual(fit({ Q: Array.from((function () { const r = run(doc(FIT, { check: false })); return X.buildQuestions(r.docs, r); })()) }).length, 0);          // 参照だけの文書は聞かない
+});
+test('かみ合わせの質問には文書全体を渡し、根拠はどの条からでも照合できる', function () {
+  const o = ask(FIT), F = fit(o), b = X.buildBatch(o.r.docs, [], [F[0]], 0).text; ['第１条', '第３条', '第６条'].forEach(function (k) { assert.ok(b.indexOf('[A ' + X.norm(k) + ']') > 0, k); });
+  assert.ok(/いつ・誰が・どうなる/.test(b)); assert.ok(!/いつ・誰が・どうなる/.test(X.buildBatch(o.r.docs, [], o.Q.filter(function (q) { return q.kind !== 'かみ合わせの確認'; }), 0).text));
+  assert.strictEqual(X.verifyAnswer(F[0], { answer: '問題あり', quote: '必要な事項は、局長が定める' }), 'OK');
+  const P = Array.from(X.buildPrompts(o.r.docs, o.Q, [])).filter(function (p) { return p.kind === '確認票'; }), ids = [].concat.apply([], P.map(function (p) { return Array.from(p.ids); }));          // 1つずつ渡すときも、全部の質問がちょうど1回ずつ入る
+  assert.deepStrictEqual(ids.slice().sort(), o.Q.map(function (q) { return q.id; }).sort()); P.forEach(function (p) { p.ids.forEach(function (i) { assert.ok(p.text.indexOf(i) > 0, i); }); });
+});
+test('かみ合わせの答えは、その条と、引用で結ばれた条が変わったときだけ聞き直す', function () {
+  const k = function (t, at) { return fit(ask(t)).filter(function (q) { return q.at === at; }).map(function (q) { return q.key; }).join(); };
+  assert.strictEqual(k(FIT.replace('局長が定める', '部長が定める'), '第2条'), k(FIT, '第2条'));
+  assert.notStrictEqual(k(FIT.replace('指導を受けなければ', '指導を受けるよう努めなければ'), '第2条'), k(FIT, '第2条')); assert.notStrictEqual(k(FIT.replace('に限る', 'を除く'), '第4条'), k(FIT, '第4条'));
+});
+test('2通りに読める文は、選ばなかった読み方も注に書くよう指示する', function () {
+  ask().T.forEach(function (p) { assert.ok(/2通りに読める/.test(p.text), p.kind); });
+});
 test('1回に渡す量を決めると、入る分だけを渡す。残りは次に渡せる', function () {
   const o = ask(); let left = o.Q, n = 0; while (left.length) { const b = X.buildBatch(o.r.docs, [], left, 10); assert.strictEqual(b.qs, 1); left = left.slice(b.qs); n++; } assert.strictEqual(n, o.Q.length);
   assert.ok(X.buildBatch(o.r.docs, [], o.Q, 1e6).qs === o.Q.length);
