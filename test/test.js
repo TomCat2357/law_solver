@@ -721,6 +721,19 @@ test('行をまとめて消すと、残る行のない依頼は、もう一度�
   X.dropRows(w, [w.rules[0], w.rules[2], w.nums[0]]);
   assert.deepStrictEqual([w.rules.map(function (x) { return x.ID; }), w.nums.map(function (x) { return x.ID; })], [['R2'], ['N2']]); assert.deepStrictEqual(w.done, { m2: 1, m4: 1 });
 });
+test('済んだAI確認を、もう一度全部渡せる。取り込むまで前の回答を残し、下書きは二重にせず入れ替える', function () {
+  const cut = function (a, b) { const i = all.indexOf(a), j = all.indexOf(b, i); assert.ok(i > 0 && j > i, a); return all.slice(i, j); };      // 画面の側にある、渡す・取り込むの部分だけを動かす
+  const r = run(doc('第１条　補助する。\n第２条　第１条の届出は、受理した日から３日以内にする。')), Q = Array.from(X.buildQuestions(r.docs, r)); Q.forEach(function (q) { q.key = q.at + q.ask; });
+  const S = { ans: {}, human: {}, hmk: {}, done: {}, again: {}, rules: [], prem: [], nums: [], nprem: [], notes: [] }, A = { res: r, Q: Q, P: Array.from(X.buildPrompts(r.docs, Q, [])) };
+  Object.assign(box, { S: S, A: A, V: null, LOT: 0, need: function () {}, todo: function () { return []; }, RK: ['ID', '文書', '箇所', '区分', '条件', '開始', '終了', '覆う規定', '原文'], NK: [] });
+  const ui = vm.runInContext('(function () {' + cut('const unanswered =', 'const fileName =') + cut('function askAgain()', '/** 残りを順に') + cut('function take(', '// ─────') + 'return { unanswered, waiting, batch, askAgain, take }; })()', box);
+  const reply = function (id, end) { return JSON.stringify(Q.map(function (q) { return { id: q.id, answer: q.options[0], quote: '', reason: id }; })) + JSON.stringify({ 条件: [{ ID: id, 文書: 'A', 箇所: '第2条', 区分: '義務', 終了: end, 原文: '受理した日から3日以内にする' }] }); };
+  const first = ui.batch(); assert.ok(first.qs > 0 && first.tables > 0);
+  ui.take(reply('R1', '受理日+3')); Q.forEach(function (q) { S.human[q.key] = q.options[0]; }); assert.ok(!A.P.some(ui.waiting));
+  ui.askAgain(); assert.strictEqual(ui.batch().text, first.text); assert.strictEqual(S.ans[Q[0].key].reason, 'R1'); assert.strictEqual(S.rules.length, 1);
+  ui.take(reply('R2', '受理日+4')); assert.deepStrictEqual(S.rules.map(function (x) { return x.終了; }), ['受理日+4']); assert.strictEqual(S.ans[Q[0].key].reason, 'R2');
+  assert.ok(!A.P.some(ui.waiting)); assert.deepStrictEqual(Object.keys(S.again), []); assert.strictEqual(S.human[Q[0].key], Q[0].options[0]);
+});
 test('一括出力の始めに、検査した範囲と、人が確かめるものの数を書く', function () {
   const r = run(doc('第１条　あ。\n第２条　第９条による。'));
   const o = { ver: 'v', name: '', at: '', docs: [{ id: 'A', title: '甲', text: '第１条　あ。' }], res: r, tables: [{ name: 'AI確認で人が確かめるもの', rows: [['箇所', '理由'], ['A 第2条', 'AIの回答は「誤り」']] }, { name: '指摘', rows: [[]] }, { name: '引用一覧', rows: [['箇所'], ['あ']] }], scope: ['矛盾検査：誤り 0件、要確認 1件', '条件表：3行のうち1行は検査に使っていません（R2）'] };
