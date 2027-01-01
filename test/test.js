@@ -645,6 +645,12 @@ test('条どうしのかみ合わせを、条ごとに見方を分けて聞く�
   assert.ok(!L.some(function (x) { return /^(?:第1条|第6条|附則)/.test(x); }), String(L)); assert.strictEqual(new Set(L).size, L.length);
   assert.strictEqual(fit({ Q: Array.from((function () { const r = run(doc(FIT, { check: false })); return X.buildQuestions(r.docs, r); })()) }).length, 0);          // 参照だけの文書は聞かない
 });
+test('かみ合わせの質問は、貸付けの条件・列挙した場合の届出・手続の終了・上限額の括弧にも出す', function () {
+  const L = fit(ask('（貸与の条件）\n第１条　修学資金は、次の各号のいずれかに該当する場合に貸与するものとする。\n(1)　免許を受けており、卒業後直ちに、病院の業務に従事しようとする意思を有すると認められる場合\n（廃業等の届出）\n第２条　業者が、次の各号の一に該当することとなつた場合においては、当該各号に定める者は、30日以内に、その旨を知事に届け出なければならない。\n(1)　死亡した場合　その相続人\n（補助金の額）\n第３条　補助金の額は、利益の額及び工事費の10分の１に相当する額（その額が10万円を超えるときは、10万円）とする。\n（手続終了の通知）\n第４条　市長は、次の各号のいずれにも該当しないときは、手続が終了した旨を事業者に通知する。\n(1)　取組が不十分であると認めるとき。\n（届出）\n第５条　住所を変えた者は、その旨を知事に届け出なければならない。\n（設備の基準）\n第６条　廊下の幅は、２メートル以上とする。')).map(view);
+  ['第1条【順番】', '第2条【経過】', '第3条【読み方', '第4条【経過】'].forEach(function (x) { assert.ok(L.indexOf(x) >= 0, x + ' : ' + L); });
+  assert.deepStrictEqual(Array.from(fit(ask('（廃止等の届出）\n第１条　許可を受けた者は、取水を休止し、又は再開したときは、その旨を知事に届け出なければならない。')).map(view)), ['第1条【経過】']);          // 見出しにある「廃止」が本文から抜けている
+  assert.ok(!L.some(function (x) { return /^第[56]条/.test(x); }), String(L));          // 届出だけ、数値の基準だけの条には聞かない
+});
 test('かみ合わせの質問には文書全体を渡し、根拠はどの条からでも照合できる', function () {
   const o = ask(FIT), F = fit(o), b = X.buildBatch(o.r.docs, [], [F[0]], 0).text; ['第１条', '第３条', '第６条'].forEach(function (k) { assert.ok(b.indexOf('[A ' + X.norm(k) + ']') > 0, k); });
   assert.ok(/いつ・誰が・どうなる/.test(b)); assert.ok(!/いつ・誰が・どうなる/.test(X.buildBatch(o.r.docs, [], o.Q.filter(function (q) { return q.kind !== 'かみ合わせの確認'; }), 0).text));
