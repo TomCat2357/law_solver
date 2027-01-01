@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks', 'ruleErrors', 'numErrors', 'mends'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -624,6 +624,47 @@ test('全部の質問を1つの文にまとめ、同じ条文は1回だけ載せ
   assert.strictEqual(b.qs, o.Q.length); assert.ok(o.Q.length >= 3); assert.strictEqual(b.tables, 2); assert.ok(/作業1〜作業3/.test(b.text));
   o.Q.forEach(function (q) { assert.strictEqual(only1.split(q.id + ' | A ' + q.at).length, 2, q.id); });
   assert.strictEqual(only1.split('この要綱は、補助金の交付について定める。').length, 2); assert.ok(only1.indexOf('[A 第2条第2項] 前項の額は') > 0 && only1.indexOf('\n(1) 設置に要する費用') > 0);
+});
+test('「規定による通知（第2条第2項の規定により…に限る。）」の括弧の中は、外の文書の条ではない', function () {
+  const to = function (t) { const r = run(doc('第１条　あ。\n第２条　い。\n２　う。\n第３条　' + t)); return Array.from(r.every.filter(function (x) { return x.at === '第3条' && x.raw === '第2条第2項'; }), function (x) { return x.to + (x.law || ''); }).join(); };
+  assert.strictEqual(to('申請者は、第１条の規定による通知（第２条第２項の規定により修正したものに限る。）を受ける。'), 'A 第2条');
+  assert.strictEqual(to('市は、第１条の規定に基づく契約（第２条第２項の規定により締結したものを除く。）を結ぶ。'), 'A 第2条');
+  // 本物の外部文書は、外部のまま
+  ['国の指針（第２条第２項を除く。）による。', '国の通知（第２条第２項に限る。）による。', '国の指針第２条第２項による。', '甲法に基づく政令（第２条第２項を除く。）による。', '甲法に基づく通知第２条第２項による。'].forEach(function (t) { assert.match(to(t), /対象外/, t); });
+});
+test('二重の定義の質問には、両方の条文を渡す', function () {
+  const o = ask('（目的）\n第１条　家庭用の電気柵（以下「電気柵」という。）の購入に補助する。\n（定義）\n第２条　この要綱において、次の各号に掲げる用語の意義は、当該各号に定めるところによる。\n(1)　電気柵　電流を流す柵をいう。\n第３条　電気柵の額は、別に定める。'), q = o.Q.filter(function (x) { return x.kind === '指摘の確認'; });
+  assert.strictEqual(q.length, 1); assert.deepStrictEqual(Array.from(q[0].units, function (x) { return x.u.at; }), ['第2条', '第1条']);
+  assert.strictEqual(X.verifyAnswer(q[0], { answer: '問題あり', quote: '家庭用の電気柵（以下「電気柵」という。）' }), 'OK');
+});
+const FIT = '（目的）\n第１条　この要綱は、柵の購入に対する補助について定める。\n（対象）\n第２条　補助の対象は、交付決定の後に購入し、第４条の指導を受けた柵に限る。\n（申請）\n第３条　申請者は、申請書を市長に提出しなければならない。\n（指導）\n第４条　交付対象者は、第２条の柵について指導を受けなければならない。\n（報告）\n第５条　事業が完了したとき（廃止を届け出た場合を除く。）又は年度が終了したときは、報告書を提出すること。\n（委任）\n第６条　必要な事項は、局長が定める。\n附　則\nこの要綱は、令和６年度の補助金から適用する。';
+const fit = function (o) { return o.Q.filter(function (q) { return q.kind === 'かみ合わせの確認'; }); }, view = function (q) { return q.at + q.ask.slice(0, 4); };
+test('条どうしのかみ合わせを、条ごとに見方を分けて聞く。委任や附則は聞かない', function () {
+  const L = fit(ask(FIT)).map(view);
+  ['第2条【順番', '第2条【対象', '第4条【順番', '第5条【読み方'.slice(0, 7), '第5条【経過'].forEach(function (x) { assert.ok(L.some(function (y) { return y.indexOf(x) === 0; }), x + ' : ' + L); });
+  assert.ok(!L.some(function (x) { return /^(?:第1条|第6条|附則)/.test(x); }), String(L)); assert.strictEqual(new Set(L).size, L.length);
+  assert.strictEqual(fit({ Q: Array.from((function () { const r = run(doc(FIT, { check: false })); return X.buildQuestions(r.docs, r); })()) }).length, 0);          // 参照だけの文書は聞かない
+});
+test('かみ合わせの質問は、貸付けの条件・列挙した場合の届出・手続の終了・上限額の括弧にも出す', function () {
+  const L = fit(ask('（貸与の条件）\n第１条　修学資金は、次の各号のいずれかに該当する場合に貸与するものとする。\n(1)　免許を受けており、卒業後直ちに、病院の業務に従事しようとする意思を有すると認められる場合\n（廃業等の届出）\n第２条　業者が、次の各号の一に該当することとなつた場合においては、当該各号に定める者は、30日以内に、その旨を知事に届け出なければならない。\n(1)　死亡した場合　その相続人\n（補助金の額）\n第３条　補助金の額は、利益の額及び工事費の10分の１に相当する額（その額が10万円を超えるときは、10万円）とする。\n（手続終了の通知）\n第４条　市長は、次の各号のいずれにも該当しないときは、手続が終了した旨を事業者に通知する。\n(1)　取組が不十分であると認めるとき。\n（届出）\n第５条　住所を変えた者は、その旨を知事に届け出なければならない。\n（設備の基準）\n第６条　廊下の幅は、２メートル以上とする。')).map(view);
+  ['第1条【順番】', '第2条【経過】', '第3条【読み方', '第4条【経過】'].forEach(function (x) { assert.ok(L.indexOf(x) >= 0, x + ' : ' + L); });
+  assert.deepStrictEqual(Array.from(fit(ask('（廃止等の届出）\n第１条　許可を受けた者は、取水を休止し、又は再開したときは、その旨を知事に届け出なければならない。')).map(view)), ['第1条【経過】']);          // 見出しにある「廃止」が本文から抜けている
+  assert.ok(!L.some(function (x) { return /^第[56]条/.test(x); }), String(L));          // 届出だけ、数値の基準だけの条には聞かない
+});
+test('かみ合わせの質問には文書全体を渡し、根拠はどの条からでも照合できる', function () {
+  const o = ask(FIT), F = fit(o), b = X.buildBatch(o.r.docs, [], [F[0]], 0).text; ['第１条', '第３条', '第６条'].forEach(function (k) { assert.ok(b.indexOf('[A ' + X.norm(k) + ']') > 0, k); });
+  assert.ok(/いつ・誰が・どうなる/.test(b)); assert.ok(!/いつ・誰が・どうなる/.test(X.buildBatch(o.r.docs, [], o.Q.filter(function (q) { return q.kind !== 'かみ合わせの確認'; }), 0).text));
+  assert.strictEqual(X.verifyAnswer(F[0], { answer: '問題あり', quote: '必要な事項は、局長が定める' }), 'OK');
+  const P = Array.from(X.buildPrompts(o.r.docs, o.Q, [])).filter(function (p) { return p.kind === '確認票'; }), ids = [].concat.apply([], P.map(function (p) { return Array.from(p.ids); }));          // 1つずつ渡すときも、全部の質問がちょうど1回ずつ入る
+  assert.deepStrictEqual(ids.slice().sort(), o.Q.map(function (q) { return q.id; }).sort()); P.forEach(function (p) { p.ids.forEach(function (i) { assert.ok(p.text.indexOf(i) > 0, i); }); });
+});
+test('かみ合わせの答えは、その条と、引用で結ばれた条が変わったときだけ聞き直す', function () {
+  const k = function (t, at) { return fit(ask(t)).filter(function (q) { return q.at === at; }).map(function (q) { return q.key; }).join(); };
+  assert.strictEqual(k(FIT.replace('局長が定める', '部長が定める'), '第2条'), k(FIT, '第2条'));
+  assert.notStrictEqual(k(FIT.replace('指導を受けなければ', '指導を受けるよう努めなければ'), '第2条'), k(FIT, '第2条')); assert.notStrictEqual(k(FIT.replace('に限る', 'を除く'), '第4条'), k(FIT, '第4条'));
+});
+test('2通りに読める文は、選ばなかった読み方も注に書くよう指示する', function () {
+  ask().T.forEach(function (p) { assert.ok(/2通りに読める/.test(p.text), p.kind); });
 });
 test('1回に渡す量を決めると、入る分だけを渡す。残りは次に渡せる', function () {
   const o = ask(); let left = o.Q, n = 0; while (left.length) { const b = X.buildBatch(o.r.docs, [], left, 10); assert.strictEqual(b.qs, 1); left = left.slice(b.qs); n++; } assert.strictEqual(n, o.Q.length);
@@ -1818,7 +1859,7 @@ console.log('条文の貼り直し');
 /** 画面の側も含めて動かす。画面の部品は作らず、計算と取込みだけを試す */
 const app = function () {
   const c = vm.createContext({ TextDecoder, console, setTimeout, clearTimeout, document: {}, window: {} });
-  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, nonav: function () { nav = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
+  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, sheets: tables, navNums: typeof navNums === "undefined" ? null : navNums, peek: typeof peek === "undefined" ? null : peek, nonav: function () { nav = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
   const T = c.T; T.nonav(); T.S = T.fresh(); T.S.docs = [{ id: '要綱', title: '甲市要綱', text: '', prev: '', check: true }];
   T.put = function (t) { T.S.docs[0].text = t; T.touched(); T.analyze(); };
   T.answer = function (k) { return JSON.stringify(T.A.Q.map(function (q) { return { id: q.id, answer: q.options[k || 0], quote: q.material.replace(/\s/g, '').slice(0, 15), reason: '理由' }; })); };
@@ -1926,6 +1967,73 @@ test('外したものだけを消すと、条文が戻ったときに、もう�
 });
 test('貼り直した後に、残した数と外した数を知らせる。略称がないときは、そのことを知らせる', function () {
   const T = ready(); T.S.docs[0].text = NEW; T.touched(); const m = T.reread(); assert.match(m, /質問1問（0問は前の答えのまま、1問は/); assert.match(m, /2行は前の条文/); T.S.docs[0].id = ''; T.touched(); assert.match(T.reread(), /略称/);
+});
+
+console.log('条の番号を付けて見せる');
+const TWICE = '（目的）\n第１条　この要綱は、外周に電線を張る設備（以下「電気柵」という。）の設置に要する費用の補助について定める。\n（定義）\n第２条　この要綱において、次の各号に掲げる用語の意義は、当該各号に定めるところによる。\n(1)　家庭菜園　営利を目的とせず野菜を作る畑をいう。\n(2)　電気柵　電流を流して獣の侵入を防ぐ設備をいう。\n２　前項の電気柵は、新品に限る。\n（申請）\n第３条　電気柵を家庭菜園に設ける者は、申請書を提出しなければならない。\n';
+test('二重の定義の指摘に、条・項・号の番号と、もう一方の条を付けて見せる', function () {
+  const r = run(doc(TWICE)), f = Array.from(r.findings).filter(function (x) { return x.kind === '定義' && x.level === '要確認'; })[0];
+  const B = Array.from(X.blocks(X.unitsFor(r.docs, r, f)));
+  assert.deepStrictEqual(B.map(function (b) { return b.doc + ' ' + b.at + '（' + b.caption + '）'; }), ['A 第2条（定義）', 'A 第1条（目的）']);
+  assert.match(B[0].text, /\n\(1\) 家庭菜園[^\n]*\n\(2\) 電気柵[^\n]*\n2　前項の電気柵/); assert.match(B[1].text, /以下「電気柵」という/);
+});
+test('引用の指摘に、引用先の条も付けて見せる', function () {
+  const r = run(doc('第１条　目的は、あ。\n第２条　次に掲げるものとする。\n(1)　い\n(2)　う\n第３条　第２条第１項第２号に掲げるものを除く。\n')), f = Array.from(r.findings).filter(function (x) { return x.at === '第3条'; })[0];
+  assert.deepStrictEqual(Array.from(X.blocks(X.unitsFor(r.docs, r, f)), function (b) { return b.at; }), ['第3条', '第2条']);
+});
+test('1回ずつ渡す文にも、質問に関係する条を、番号を付けて全部載せる', function () {
+  const r = run(doc(TWICE)), Q = Array.from(X.buildQuestions(r.docs, r)), q = Q.filter(function (x) { return x.kind === '指摘の確認'; })[0];
+  const p = Array.from(X.buildPrompts(r.docs, Q, [])).filter(function (x) { return x.ids.indexOf(q.id) >= 0; })[0];
+  assert.match(p.text, /\[A 第1条\]（目的）[^\n]*以下「電気柵」という/); assert.match(p.text, /\[A 第2条\]（定義）[\s\S]*\(2\) 電気柵/);
+});
+test('一括出力の指摘にも、条の番号と、関係する条を書く', function () {
+  const r = run(doc(TWICE)), t = X.buildReport({ name: '', at: '', ver: '', docs: [doc(TWICE)], res: r, tables: [], smt: [], off: {} });
+  assert.match(t, /条文：A 第2条（定義）\n[\s\S]*A 第1条（目的）\n/);
+});
+test('画面を開かなくても、左の件数を計算する。作業の中身は変えない', function () {
+  const T = app(); T.S.docs[0].text = OLD; T.S.pasted = { 前の欄: '貼りかけ' }; T.touched(); const was = JSON.stringify(T.S), of = function () { return plain(T.navNums().cnt); };
+  assert.strictEqual(of().AI確認, ''); T.peek(); assert.strictEqual(T.A, null); assert.strictEqual(JSON.stringify(T.S), was);
+  assert.strictEqual(of().AI確認, '0/2'); assert.strictEqual(of().指摘, 0);
+  T.analyze(); T.take(T.answer()); assert.strictEqual(of().AI確認, '2/2');
+  T.S.docs[0].text = ''; T.touched(); T.peek(); assert.strictEqual(of().AI確認, '');
+});
+
+console.log('条件表の式を直す');
+const KI = '第８条　申請者は、交付決定の内容に不服があるときは、通知を受領した日から起算して７日を経過する日までに、申請の取下げをすることができる。\n';
+const rKi = function (o) { return Object.assign({ ID: 'R5', 文書: 'A', 箇所: '第8条', 主体: '申請者', 行為: '取下げ', 対象: '', 区分: '権限', 条件: '不服あり', 開始: '通知受領日', 終了: '通知受領日+6', 覆う規定: '', 原文: '通知を受領した日から起算して7日を経過する日までに' }, o); };
+const errs = function (L) { return Array.from(L, function (e) { return Array.from(e.k).join('・') + '：' + e.t; }); }, mend = function (s, fn) { return Array.from(X.mends(s, fn || X.parseCond), function (m) { return m.v; }); };
+test('行の誤りが、どの欄のものかを示す', function () {
+  const d = run(doc(KI)).docs, e = function (o) { return errs(X.ruleErrors(rKi(o), d)); };
+  assert.deepStrictEqual(e({}), []);
+  assert.match(e({ 条件: '修正または条件付きの決定 かつ 不服あり' }).join(), /^条件：式の誤り: 「または」の前後/);
+  assert.match(e({ 終了: '通知受領日+' }).join(), /^終了：式の誤り/);
+  assert.deepStrictEqual(e({ 開始: '', 終了: '' }), ['開始・終了：開始も終了も空']);
+  assert.match(e({ 文書: 'B' }).join(), /^文書：/); assert.match(e({ 原文: '通知を受けた日から起算して10日以内に' }).join(), /^箇所・原文：原文がその箇所にない/);
+  assert.strictEqual(e({ 条件: 'あかつい', 開始: 'うまたは' }).length, 2);
+});
+test('金額の行の誤りも、どの欄のものかを示す', function () {
+  const d = run(doc('第２条　補助額は、設置費の２分の１とする。\n')).docs, r = { ID: 'N1', 文書: 'A', 箇所: '第2条', 項目: '', 単位: '円', 区分: '算定', 条件: '', 式: '設置費の2分の1', 原文: '設置費の2分の1とする' };
+  assert.deepStrictEqual(errs(X.numErrors(r, d, {})).map(function (x) { return x.split('：')[0]; }), ['項目', '式']);
+});
+test('「または」がつながった条件は、2つの条件と1つの名前の、両方の候補を出す。意味のまとまりは変えない', function () {
+  assert.deepStrictEqual(mend('修正または条件付きの決定 かつ 不服あり かつ 市長特認期日 でない'), ['(修正 または 条件付きの決定) かつ 不服あり かつ 市長特認期日 でない', '修正又は条件付きの決定 かつ 不服あり かつ 市長特認期日 でない']);
+  assert.deepStrictEqual(mend('中止または廃止'), ['中止 または 廃止', '中止又は廃止']);
+  assert.deepStrictEqual(mend('調査ありかつ廃止 かつ 届出あり'), ['調査あり かつ 廃止 かつ 届出あり']);
+});
+test('つながった条件の後に「でない」があるときは、どちらにかかる読み方も候補にする', function () {
+  assert.deepStrictEqual(mend('調査ありかつ廃止でない'), ['(調査あり かつ 廃止) でない', '調査あり かつ 廃止 でない']);
+});
+test('割合と、閉じ忘れた括弧の候補を出す。日付に「または」は使えないので、名前だけを候補にする', function () {
+  const num = function (s) { return X.nparser(s, {}).num(); };
+  assert.deepStrictEqual(mend('設置費の2分の1', num), ['設置費 * 1/2']); assert.deepStrictEqual(mend('小さい方(設置費の3割, 40000', num), ['小さい方(設置費 * 3/10, 40000)']); assert.deepStrictEqual(mend('設置費の80%', num), ['設置費 * 80/100']);
+  assert.deepStrictEqual(mend('(中止 または 廃止'), ['(中止 または 廃止)']); assert.deepStrictEqual(mend('修正または変更の通知日+6', X.parseDate), ['修正又は変更の通知日+6']);
+});
+test('読める式と、直し方の分からない式には、候補を出さない', function () {
+  assert.deepStrictEqual(mend('中止 または 廃止'), []); assert.deepStrictEqual(mend('かつ 廃止'), []); assert.deepStrictEqual(mend(''), []);
+});
+test('式が読めない行は、確認済みと書き出さない', function () {
+  const T = ready(), last = function () { const t = T.sheets().filter(function (x) { return x.name === '条件表'; })[0].rows[1]; return t[t.length - 1]; };
+  T.S.rules[0].済 = true; assert.strictEqual(last(), '確認済'); T.S.rules[0].条件 = '中止または廃止'; assert.strictEqual(last(), '');
 });
 
 (async function () {
