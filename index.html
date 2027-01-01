@@ -1037,6 +1037,14 @@ function buildQuestions(docs, res) {
       d.units.forEach(function (u) { const t = paraText(u.para); if (u.at !== f.at && t.indexOf(term) >= 0) push('定義変更の影響', d.id, u.at, '「' + term + '」の範囲が変わった（' + f.reason + '）。この条文は変更後も意図どおりか。', ['影響なし', '見直しが必要', '判断できない'], t); });
     });
   });
+  docs.filter(function (d) { return d.check && !d.isOld; }).forEach(function (d) {          // 言葉の誤りは、見比べられるように、続く条をまとめて聞く
+    const L = d.arts.filter(function (a) { return !a.zone; }).map(function (a) { return { a: a, us: d.units.filter(function (u) { return u.art === a; }) }; }).filter(function (x) { return x.us.length && !/^削除。?$/.test(x.us.map(function (u) { return paraText(u.para); }).join('').trim()); });
+    for (let i = 0; i < L.length; i += WORD_ARTS) {
+      const g = L.slice(i, i + WORD_ARTS), at = g.map(function (x) { return x.us[0].at; });
+      push('言葉の確認', d.id, at[0], WORD_ASK, ['問題なし', '問題あり', '判断できない'], g.map(function (x, j) { return at[j] + (x.a.caption ? '（' + x.a.caption + '）' : ''); }).join('\n'), [].concat.apply([], g.map(function (x) { return x.us.map(function (u) { return { doc: d.id, u: u }; }); })));
+      Q[Q.length - 1].note = at[0] + (at.length > 1 ? '〜' + at[at.length - 1] : '');
+    }
+  });
   docs.filter(function (d) { return d.check && !d.isOld; }).forEach(function (d) {
     const links = linked(d, res.every), whole = d.units.reduce(function (n, u) { return n + pretty(u).length; }, 0) <= WHOLE ? d.units.map(function (u) { return { doc: d.id, u: u }; }) : [];
     d.arts.forEach(function (a) {
@@ -1049,11 +1057,16 @@ function buildQuestions(docs, res) {
   });
   return Q;
 }
+/** 画面と出力に書く、聞いた箇所。言葉の確認は、範囲で示す */
+function askedAt(q) { return q.ask === WORD_ASK ? q.note : q.at; }
+const WORD_ARTS = 5;          // 言葉の誤りを、1問で聞く条の数
+const WORD_ASK = '【言葉】示した範囲の条の見出しと本文に、言葉の書き誤りと疑われるものはないか。見出しは条の中身を表す語になっているか、並べてある語（品物、書類、経費、人など）にほかと種類の違うものや字の抜けたものはないか、似た字や同じ読みの別の語になっていないかを、1条ずつ、1語ずつ確かめる。';
 /** 条どうしのかみ合わせを聞くときの見方。when に当たる語がある条（cap は見出し）だけに聞く */
 const ASPECTS = [
   { when: /に限る|要件|記載|添付|添え|受けた(?:もの|とき|後|のち)|(?:提出し|受け)なければ/, cap: /条件|要件|資格/, ask: '【順番】この条の要件・義務・書類の記載事項に、それを求める時点ではまだ満たせないもの・書けないものや、条どうしが互いを前提にしていて始められないものはないか。申請から終わりまで、手続を順にたどって確かめる。' },
   { when: /（[^（）]*(?:を除く|を含む|に限る|を除き)[^（）]*）|(?:前|翌)?年度(?:から|まで|の間)|遡|（その[^（）]*(?:超え|満たな|下回)[^（）]*）/, ask: '【読み方】括弧書き（「…を除く」「…を含む」「…に限る」、上限額や端数の決まり）のかかる範囲と、年度や期間の数え方は、1通りに決まるか。2通りに読めるもの、ほかの場合にもかかるべきなのにかかっていないものはないか。' },
   { when: /年度|期間|期日|期限|日まで|廃止|中止|取り?消|取下げ|免除|この限りでない|必要がないと認め|完了|休止|該当することと(?:なつた|なった)/, cap: /廃[業止]|終了|承継|抹消/, ask: '【経過】予定どおりに進まない場合（年度末になっても終わらない、廃止、中止、取消し、提出の免除、2回目以降の申請、期間の初日より前や末日より後の行為）にも、要る制限や手続が抜けたり、要らない義務が残ったりしないか。場合を並べて書いた条では、並べ漏れた場合がないか。' },
+  { when: /(?:実施|事業|対象|募集|受付|申請|工事|活動)[^、。は]{0,12}期間は、[^。]*(?:から|まで|以内)|から[^。]{1,40}まで(?:の間|の期間)?に[^。]{0,20}(?:実施|完了|着手|購入|設置|契約)し/, cap: /(?:実施|事業|対象|活動)期間/, ask: '【期間】この条が定める期間の初日より前や末日より後に、対象となる行為（契約、購入、着手、実施、完了など）をしたら、どう扱われるか。対象や要件を定めるほかの条と1つずつ突き合わせて、期間の外でした行為も要件を満たしてしまうものや、扱いの決まらないものはないか。受付の期間と実施の期間がずれていて、その間にした行為の扱いが決まらないものはないか。' },
   { when: /受けられる者|受けることができる者|(?:補助|交付|助成|支給|許可|認定)の対象(?:は|とする)|対象者は、次/, cap: /対象|要件|資格/, ask: '【対象】目的からみて当然に要る要件（場所、時期、人、物）が、この条にもほかの条にも書かれていないことはないか。' }
 ];
 const WHOLE = 60000;       // かみ合わせの質問に、文書全体を付ける上限の字数。これより長い文書は、その条と、引用で結ばれた条だけを渡す
@@ -1138,8 +1151,9 @@ function buildBatch(docs, tables, Q, limit) {
   tb.forEach(function (p, i) { out.push('', '━━━━ 作業' + (i + 1) + ' ━━━━', '', p.text); });
   if (qs.length) {
     out.push('', '━━━━ 作業' + n + ' ━━━━', '', '下の【問】' + qs.length + '問に、【条文】だけを根拠に答えてください。', '・answer は、その問の選択肢から1つをそのまま選ぶ。条文だけで決められなければ「判断できない」を選ぶ。',
-      '・quote は、判断の決め手になる部分を、問の箇所か引用先の条文から30字以内で、一字一句そのまま抜き出す（要約・言い換え・省略記号は禁止。改行や号の番号をまたがない）。', '・reason は、最初の選択肢以外を選んだときだけ、60字以内で書く。', '・1問ずつ、すべての問に答える。飛ばしたり、まとめたりしない。',
-      qs.some(function (q) { return q.whole; }) ? '・【順番】【読み方】【経過】【対象】で始まる問は、条文全体を読み、具体的な例を1つ、申請から終わりまで進めて確かめてから答える。「問題あり」のときは、いつ・誰が・どうなるかを reason に書く。問題が2つ以上あれば、全部書く（この問だけは200字まで）。好みの書きぶりや、読めば1通りに決まるものは「問題なし」とする。' : null,
+      '・quote は、判断の決め手になる部分を、問の箇所か引用先の条文から4字以上30字以内で、一字一句そのまま抜き出す（要約・言い換え・省略記号は禁止。改行や号の番号をまたがない）。', '・reason は、最初の選択肢以外を選んだときだけ、60字以内で書く。', '・1問ずつ、すべての問に答える。飛ばしたり、まとめたりしない。',
+      qs.some(function (q) { return q.whole; }) ? '・【順番】【読み方】【経過】【期間】【対象】で始まる問は、条文全体を読み、具体的な例を1つ、申請から終わりまで進めて確かめてから答える。「問題あり」のときは、いつ・誰が・どうなるかを reason に書く。問題が2つ以上あれば、全部書く（この問だけは200字まで）。好みの書きぶりや、読めば1通りに決まるものは「問題なし」とする。' : null,
+      qs.some(function (q) { return q.ask === WORD_ASK; }) ? '・【言葉】で始まる問は、問の後ろに示した範囲の条だけを見る。見出しも、quote に抜き出してよい。「問題あり」のときは、どの条のどの語が、どの語の誤りと疑われるかを、全部 reason に書く（この問だけは200字まで）。送り仮名・漢字と仮名の使い分け・書きぶりの好みや、そのままで意味の通る語は、問題にしない。' : null,
       '・形式: [{"id":"Q001-x1y","answer":"…","quote":"…","reason":"…"}]', '', '【条文】（[ ] は文書と箇所。第1項は、条の番号だけで示す）');
     docs.forEach(function (d) { const L = d.units.filter(function (u) { return us.has(u); }); if (L.length) out.push('', '■ ' + d.id + '（' + d.title + '）'); L.forEach(function (u) { out.push('[' + d.id + ' ' + u.at + ']' + (u.art && u.art.caption && u.para === u.art.paras[0] ? '（' + u.art.caption + '）' : '') + ' ' + pretty(u)); }); });
     out.push('', '【問】'); const G = {};      // 同じ聞き方の問をまとめ、違う部分だけを並べる
@@ -2171,7 +2185,7 @@ async function writeWork(who, m, store, force) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2027-01-01h';
+const VERSION = '2027-01-01i';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -2351,7 +2365,7 @@ const VIEWS = {
     const T = todo(), why = {}; T.forEach(function (x) { why[x.q.key] = x.why; });
     const card = function (q) {
       const a = S.ans[q.key], w = why[q.key], k = /^要再/.test(w || ''), by = a && !unanswered(q) && !w;
-      return h('div', { cls: 'item ' + (k ? 'err' : w ? 'warn' : by ? 'ok' : '') }, h('div', {}, h('span', { cls: 'tag' }, q.id), h('span', { cls: 'where' }, nm(q.doc), ' ' + q.at), named(q.ask)),
+      return h('div', { cls: 'item ' + (k ? 'err' : w ? 'warn' : by ? 'ok' : '') }, h('div', {}, h('span', { cls: 'tag' }, q.id), h('span', { cls: 'where' }, nm(q.doc), ' ' + askedAt(q)), named(q.ask)),
         a ? h('div', {}, h('b', {}, a.answer || '（回答なし）'), '　' + (a.reason || ''), k ? h('div', { cls: 'hint', style: 'color:var(--red)' }, w) : null, a.quote ? h('blockquote', { cls: 'law' }, a.quote) : null) : h('div', { cls: 'sub' }, '未回答'),
         lawBox('資料を見る', function () { return q.units; }, a && a.quote),
         h('label', { cls: 'sub' }, '人の判断 ', h('select', { onchange: function (e) { S.human[q.key] = e.target.value; nav(); } }, [''].concat(q.options).map(function (o) { const x = h('option', { value: o }, o || '未記入'); if (S.human[q.key] === o) x.selected = true; return x; }))));
@@ -2625,7 +2639,7 @@ function band(r) {
 }
 function sheetBtn() { return btn('スプレッドシートに書き出す', function () { return call('exportSheet', (S.name || '例規チェック') + ' 結果', tables()).then(function (u) { const m = $('#msg'); say(''); m.append('書き出しました。', h('a', { href: u, target: '_blank', rel: 'noopener' }, 'スプレッドシートを開く')); }); }); }
 function tables() {
-  const docs = A.res.docs, W = cur(), C = consts(W.nprem), T = todo(), first = {}, H = ['文書', '箇所', '問い', 'AIの回答', '根拠', '理由', '機械検証', '人の判断'], qa = function (q) { const a = S.ans[q.key] || {}; return [q.doc, q.at, q.ask, a.answer, a.quote, a.reason, a.check, S.human[q.key]]; }; T.forEach(function (x) { first[x.q.key] = 1; });
+  const docs = A.res.docs, W = cur(), C = consts(W.nprem), T = todo(), first = {}, H = ['文書', '箇所', '問い', 'AIの回答', '根拠', '理由', '機械検証', '人の判断'], qa = function (q) { const a = S.ans[q.key] || {}; return [q.doc, askedAt(q), q.ask, a.answer, a.quote, a.reason, a.check, S.human[q.key]]; }; T.forEach(function (x) { first[x.q.key] = 1; });
   const list = function (L, K, fn) { return [K.concat(['機械の点検', '人の確認'])].concat(L.map(function (r) { return K.map(function (k) { return r[k]; }).concat([fn(r), r.済 && !/^要修正/.test(fn(r)) ? '確認済' : '']); })); };
   const check = function (L, prem, fn) { return function (r) { const v = fn(r), w = v === 'OK' ? misread(r, docs, L, prem) : []; return w.length ? '原文と合わないおそれ：' + w.join('。') : v; }; };
   return [{ name: TODO, rows: [['見る理由'].concat(H)].concat(T.map(function (x) { return [x.why].concat(qa(x.q)); })) },
