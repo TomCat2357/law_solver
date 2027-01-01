@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -1859,7 +1859,7 @@ console.log('条文の貼り直し');
 /** 画面の側も含めて動かす。画面の部品は作らず、計算と取込みだけを試す */
 const app = function () {
   const c = vm.createContext({ TextDecoder, console, setTimeout, clearTimeout, document: {}, window: {} });
-  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, nonav: function () { nav = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
+  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, navNums: typeof navNums === "undefined" ? null : navNums, peek: typeof peek === "undefined" ? null : peek, nonav: function () { nav = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
   const T = c.T; T.nonav(); T.S = T.fresh(); T.S.docs = [{ id: '要綱', title: '甲市要綱', text: '', prev: '', check: true }];
   T.put = function (t) { T.S.docs[0].text = t; T.touched(); T.analyze(); };
   T.answer = function (k) { return JSON.stringify(T.A.Q.map(function (q) { return { id: q.id, answer: q.options[k || 0], quote: q.material.replace(/\s/g, '').slice(0, 15), reason: '理由' }; })); };
@@ -1967,6 +1967,35 @@ test('外したものだけを消すと、条文が戻ったときに、もう�
 });
 test('貼り直した後に、残した数と外した数を知らせる。略称がないときは、そのことを知らせる', function () {
   const T = ready(); T.S.docs[0].text = NEW; T.touched(); const m = T.reread(); assert.match(m, /質問1問（0問は前の答えのまま、1問は/); assert.match(m, /2行は前の条文/); T.S.docs[0].id = ''; T.touched(); assert.match(T.reread(), /略称/);
+});
+
+console.log('条の番号を付けて見せる');
+const TWICE = '（目的）\n第１条　この要綱は、外周に電線を張る設備（以下「電気柵」という。）の設置に要する費用の補助について定める。\n（定義）\n第２条　この要綱において、次の各号に掲げる用語の意義は、当該各号に定めるところによる。\n(1)　家庭菜園　営利を目的とせず野菜を作る畑をいう。\n(2)　電気柵　電流を流して獣の侵入を防ぐ設備をいう。\n２　前項の電気柵は、新品に限る。\n（申請）\n第３条　電気柵を家庭菜園に設ける者は、申請書を提出しなければならない。\n';
+test('二重の定義の指摘に、条・項・号の番号と、もう一方の条を付けて見せる', function () {
+  const r = run(doc(TWICE)), f = Array.from(r.findings).filter(function (x) { return x.kind === '定義' && x.level === '要確認'; })[0];
+  const B = Array.from(X.blocks(X.unitsFor(r.docs, r, f)));
+  assert.deepStrictEqual(B.map(function (b) { return b.doc + ' ' + b.at + '（' + b.caption + '）'; }), ['A 第2条（定義）', 'A 第1条（目的）']);
+  assert.match(B[0].text, /\n\(1\) 家庭菜園[^\n]*\n\(2\) 電気柵[^\n]*\n2　前項の電気柵/); assert.match(B[1].text, /以下「電気柵」という/);
+});
+test('引用の指摘に、引用先の条も付けて見せる', function () {
+  const r = run(doc('第１条　目的は、あ。\n第２条　次に掲げるものとする。\n(1)　い\n(2)　う\n第３条　第２条第１項第２号に掲げるものを除く。\n')), f = Array.from(r.findings).filter(function (x) { return x.at === '第3条'; })[0];
+  assert.deepStrictEqual(Array.from(X.blocks(X.unitsFor(r.docs, r, f)), function (b) { return b.at; }), ['第3条', '第2条']);
+});
+test('1回ずつ渡す文にも、質問に関係する条を、番号を付けて全部載せる', function () {
+  const r = run(doc(TWICE)), Q = Array.from(X.buildQuestions(r.docs, r)), q = Q.filter(function (x) { return x.kind === '指摘の確認'; })[0];
+  const p = Array.from(X.buildPrompts(r.docs, Q, [])).filter(function (x) { return x.ids.indexOf(q.id) >= 0; })[0];
+  assert.match(p.text, /\[A 第1条\]（目的）[^\n]*以下「電気柵」という/); assert.match(p.text, /\[A 第2条\]（定義）[\s\S]*\(2\) 電気柵/);
+});
+test('一括出力の指摘にも、条の番号と、関係する条を書く', function () {
+  const r = run(doc(TWICE)), t = X.buildReport({ name: '', at: '', ver: '', docs: [doc(TWICE)], res: r, tables: [], smt: [], off: {} });
+  assert.match(t, /条文：A 第2条（定義）\n[\s\S]*A 第1条（目的）\n/);
+});
+test('画面を開かなくても、左の件数を計算する。作業の中身は変えない', function () {
+  const T = app(); T.S.docs[0].text = OLD; T.S.pasted = { 前の欄: '貼りかけ' }; T.touched(); const was = JSON.stringify(T.S), of = function () { return plain(T.navNums().cnt); };
+  assert.strictEqual(of().AI確認, ''); T.peek(); assert.strictEqual(T.A, null); assert.strictEqual(JSON.stringify(T.S), was);
+  assert.strictEqual(of().AI確認, '0/2'); assert.strictEqual(of().指摘, 0);
+  T.analyze(); T.take(T.answer()); assert.strictEqual(of().AI確認, '2/2');
+  T.S.docs[0].text = ''; T.touched(); T.peek(); assert.strictEqual(of().AI確認, '');
 });
 
 (async function () {
