@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -691,8 +691,70 @@ test('AIの回答のうち、人が確かめるものだけを選ぶ', function 
   assert.deepStrictEqual(Array.from(X.aiTodo(Q, ans, { g: '正しい' }, { g: 'm' }), function (x) { return x.q.key + '：' + x.why; }), ['b：AIの回答は「誤り」', 'c：AIは判断できなかった', 'd：要再確認：根拠がない', 'e：AIの回答は「問題あり」']);
   assert.deepStrictEqual(Array.from(X.aiTodo(Q, ans, { g: '正しい' }, { g: '古い' }), function (x) { return x.q.key; }), ['b', 'c', 'd', 'e', 'g']);      // 条文が変わった後は、前の判断を使わない
 });
+test('期間の行を原文と突き合わせ、日数・起算・前後・区分の食い違いを知らせる', function () {
+  const see = function (text, o, prem, more) { const D = run(doc('第１条　' + text)).docs, r = row(Object.assign({ 原文: text.replace(/。$/, '') }, o)); assert.strictEqual(X.verifyRule(r, D), 'OK'); return Array.from(X.misread(r, D, [r].concat(more || []), prem || [])).join(' ／ '); };
+  const pub = '市長は、図書を公告の日から起算して30日間縦覧に供しなければならない。', ask = '申請者は、通知の日から14日以内に届け出なければならない。', pre = '事業者は、着手する日の14日前までに届け出なければならない。';
+  assert.strictEqual(see(pub, { 開始: '公告日', 終了: '公告日+29' }), '');
+  assert.match(see(pub, { 開始: '公告日', 終了: '公告日+30' }), /起算.*「\+29」/);
+  assert.match(see(pub, { 開始: '公告日', 終了: '公告日+19' }), /「\+19」.*原文/);
+  assert.match(see(pub, { 開始: '公告日', 終了: '' }), /「30日」.*式にない/);
+  assert.strictEqual(see(pub, { 開始: '公告日', 終了: '縦覧満了日' }, [{ 式: '縦覧満了日 = 公告日+29' }]), '');      // 日数を前提に書いてもよい
+  assert.match(see(pub, { 開始: '公告日', 終了: '縦覧満了日' }, [{ 式: '縦覧満了日 = 公告日+30' }]), /「\+29」/);
+  assert.match(see(pub, { 開始: '公告日', 終了: '公告日+29', 区分: '禁止' }), /文末は「義務」/);
+  assert.strictEqual(see(ask, { 開始: '通知日', 終了: '通知日+14' }), ''); assert.match(see(ask, { 開始: '通知日', 終了: '通知日+13' }), /「\+14」/); assert.strictEqual(see(ask, { 開始: '通知日', 終了: '通知日+2週間' }), '');
+  assert.strictEqual(see(pre, { 開始: '', 終了: '着手日-14' }), ''); assert.match(see(pre, { 開始: '', 終了: '着手日+14' }), /「-14」/);
+  assert.strictEqual(see('意見を有する者は、満了の日の翌日から起算して２週間を経過する日までに、これを述べることができる。', { 区分: '権限', 開始: '公告日', 終了: '満了日+14' }), '');
+  assert.strictEqual(see('市長は、公告の日から１月間縦覧に供するものとする。', { 開始: '公告日', 終了: '公告日+1か月-1' }), ''); assert.match(see('市長は、公告の日から１月間縦覧に供するものとする。', { 開始: '公告日', 終了: '公告日+2か月' }), /「\+2か月」/);
+  assert.match(see(ask, { 開始: '通知日', 終了: '通知日+14', 区分: '禁止', 原文: '届け出なければならない。' }), /文末は「義務」/);      // 原文の終わりに「。」があってもよい
+  assert.strictEqual(see('事業者は、申請書を提出する日前３月以内に点検を行わなければならない。', { 開始: '申請日-3か月', 終了: '申請日' }), '');
+  assert.strictEqual(see('業者は、しゅん工の日から１年以内に支障を生じたときは、修繕しなければならない。', { 開始: 'しゅん工日', 終了: 'しゅん工日+1年' }), '');
+  ['登録を受けた者は、期間満了前１月以内に更新を受けなければならない。', '登録を受けた者は、１月以内に撮影した写真を出さなければならない。'].forEach(function (t) { assert.strictEqual(see(t, { 開始: '満了日-1か月', 終了: '満了日' }), ''); });
+  assert.strictEqual(see('前項の許可の期間は、３年を超えることができない。', { 区分: '権限', 開始: '許可日', 終了: '許可日+3年' }), '');      // 期間の上限は、禁止とは読まない
+  assert.strictEqual(see('市長は、期限を１年間延長することができる。', { 区分: '権限', 開始: '', 終了: '初日+2年' }), ''); assert.match(see('市長は、期限を１年間延長することができる。', { 区分: '権限', 開始: '', 終了: '初日+12年' }), /合わない/);      // 元の期間＋延長
+  assert.strictEqual(see('農業委員会は、勧告の日の翌日から起算して三月間、公示をしないものとする。', { 区分: '禁止', 開始: '勧告日+1', 終了: '勧告日+3か月' }), '');
+  assert.strictEqual(see('雇入れの日から起算して一年六箇月を経過した日に与えなければならない。', { 開始: '雇入日+18か月', 終了: '' }), '');
+  assert.match(see('何人も、許可の日から３年間譲渡を行ってはならない。', { 開始: '許可日', 終了: '許可日+3年' }), /文末は「禁止」/);
+  assert.strictEqual(see('市長は、平成11年４月１日以後に、第５条の規定による縦覧について準用する。', { 開始: '公告日', 終了: '公告日+29' }), '');      // 日付は日数と読まない。準用の日数は、ほかの条にある
+});
+test('金額・基準値の行を原文と突き合わせ、境目・向き・数字の食い違いを知らせる', function () {
+  const see = function (text, o, more, prem) { const D = run(doc('第１条　' + text)).docs, r = nrow(Object.assign({ 箇所: '第1条', 区分: '算定', 原文: text.replace(/。$/, '') }, o)); assert.strictEqual(X.verifyNum(r, D, X.consts(prem || [])), 'OK'); return Array.from(X.misread(r, D, [r].concat(more || []), prem || [])).join(' ／ '); };
+  const a = '設置費が５万円以上10万円未満の場合は、設置費の２分の１に相当する額とする。', ok = { 条件: '設置費 >= 50000 かつ 設置費 < 100000', 式: '設置費 * 1/2' };
+  assert.strictEqual(see(a, ok), '');
+  assert.match(see(a, Object.assign({}, ok, { 条件: '設置費 > 50000 かつ 設置費 < 100000' })), /「5万円以上」.*「> 50000」/);
+  assert.match(see(a, Object.assign({}, ok, { 条件: '設置費 >= 50000 かつ 設置費 >= 100000' })), /「10万円未満」.*「>= 100000」/);
+  assert.match(see(a, Object.assign({}, ok, { 式: '設置費 * 1/3' })), /「1\/3」.*原文の欄にない.*「2分の1」.*式にない/);
+  assert.match(see(a, { 条件: '設置費 >= 50000', 式: '設置費 * 1/2' }), /「10万円未満」.*式にない/);
+  assert.strictEqual(see(a, { 条件: '50000 <= 設置費 かつ 設置費 >= 100000 でない', 式: '設置費 / 2' }), '');      // 逆向きや否定で書いてもよい
+  assert.strictEqual(see(a, { 条件: '設置費 >= 50000 かつ 設置費 < 100000', 式: '設置費 * 補助率' }, [], [{ 式: '補助率 = 1/2' }]), '');
+  assert.strictEqual(see('額は、３万円を超えることができない。', { 区分: '基準', 式: '補助額 <= 30000' }), ''); assert.match(see('額は、３万円を超えることができない。', { 区分: '基準', 式: '補助額 < 30000' }), /「3万円を超えることができない」/);
+  assert.strictEqual(see('増加率は、10パーセント未満とする。', { 区分: '基準', 式: '増加率 < 10' }), ''); assert.strictEqual(see('増加率は、10パーセント未満とする。', { 区分: '基準', 式: '増加率 < 10%' }), '');
+  assert.strictEqual(see('額は、５万円以上の場合は１万円、その他の場合は５千円とする。', { 条件: '設置費 < 50000', 式: '5000' }, [nrow({ 箇所: '第1条', 区分: '算定', 条件: '設置費 >= 50000', 式: '10000', 原文: '額は、５万円以上の場合は１万円、その他の場合は５千円とする' })]), '');      // 同じ原文を分けた行は、合わせて見る
+  const D = run(doc('第１条　額は、次のとおりとする。\n(1)　設置費が５万円未満の場合　３万円\n(2)　設置費が５万円以上の場合　４万円')).docs, r = nrow({ 箇所: '第1条', 区分: '算定', 条件: '設置費 < 50000', 式: '40000', 原文: '設置費が５万円未満の場合　３万円' });
+  assert.match(Array.from(X.misread(r, D, [r], [])).join(), /「40000」.*同じ条にはある/);
+  assert.match(see('処理能力は、１日当たり100キロリットル以上とする。', { 区分: '基準', 式: '処理能力 > 100' }), /「100キロリットル以上」/);
+  // 位取りの漢数字と小数
+  [['定格出力が二二・五キロワット以上のものに限る。', '出力 >= 22.5', '出力 >= 2.25'], ['混練容量が〇・四五立方メートル以上のものに限る。', '容量 >= 0.45', '容量 >= 4.5'], ['重量が二〇〇キログラム以上のものに限る。', '重量 >= 200', '重量 > 200'], ['能力が二九四キロニュートン以上のものに限る。', '能力 >= 294', '能力 > 294'], ['位置図は縮尺３,０００分の１以上とする。', '縮尺の分母 <= 3000', '縮尺の分母 <= 300']].forEach(function (x) { assert.strictEqual(see(x[0], { 区分: '基準', 式: x[1] }), '', x[0]); assert.notStrictEqual(see(x[0], { 区分: '基準', 式: x[2] }), '', x[0]); });
+  assert.strictEqual(see('障害程度等級が４級以上に該当する者とする。', { 区分: '基準', 式: '等級 <= 4' }), '');      // 級は、数字の小さいほうが上のことがある
+  assert.strictEqual(see('百万円を超え五百万円までの部分は、その価額一万円までごとに二十円とする。', { 条件: '価額 > 1000000 かつ 価額 <= 5000000', 式: '切上げ(価額 - 1000000, 10000) * 20 / 10000' }), '');
+  assert.match(see('出力１キロワット当たり５万円とし、１００万円を超えるときは１００万円とし、１,０００円未満の端数は切り捨てる。', { 式: '切捨て(小さい方(出力 * 50000, 1000000), 10000)' }), /10000/);
+  ['25', '25/100'].forEach(function (v) { assert.strictEqual(see('使用者は、二割五分以上の率の割増賃金を支払う。', { 区分: '下限', 式: v }), ''); }); assert.match(see('使用者は、二割五分以上の率の割増賃金を支払う。', { 区分: '下限', 式: '35' }), /「二割五分以上」/);
+  assert.strictEqual(see('全労働日の八割以上出勤した者は、三年以下とし、過半とする。', { 区分: '上限', 条件: '出勤率 >= 80 かつ 割合 > 1/2', 式: '36' }), '');      // 百分率、月数、過半
+  assert.strictEqual(see('第３条の規定中「158,000円」とあるのは「114,000円」とする。', { 式: '114000' }), '');
+  assert.match(see('地上階数２以下のものとする。', { 区分: '基準', 式: '地上階数 < 2' }), /「2以下」/); assert.match(see('延べ面積の２分の１以上を居住の用に供するものとする。', { 区分: '基準', 式: '居住面積 > 延べ面積 * 1/2' }), /「2分の1以上」/);
+  const E = run(doc('第１条　延長が３メートル以下の管は、次のとおりとし、1,000円未満は切り捨てる。\n(1)　管の内径　75ミリメートル以上\n２　風速５メートル以上の時は、掲揚しないこと。')).docs, at = function (o) { const x = nrow(Object.assign({ 箇所: '第1条' }, o)); assert.strictEqual(X.verifyNum(x, E, {}), 'OK'); return Array.from(X.misread(x, E, [x], [])).join(); };
+  assert.strictEqual(at({ 条件: '延長 <= 3', 式: '内径 >= 75', 原文: '管の内径 75ミリメートル以上' }), '');      // 条件は、柱書きから取ってよい
+  assert.strictEqual(at({ 式: '内径 >= 75 かつ 延長 <= 3', 原文: '管の内径 75ミリメートル以上' }), '');
+  assert.match(at({ 条件: '延長 < 3', 式: '内径 >= 75', 原文: '管の内径 75ミリメートル以上' }), /「3メートル以下」/);
+  assert.match(at({ 条件: '延長 <= 4', 式: '内径 >= 75', 原文: '管の内径 75ミリメートル以上' }), /「4」/);
+  assert.strictEqual(at({ 箇所: '第1条第2項', 式: '風速 < 5', 原文: '風速５メートル以上の時は、掲揚しないこと' }), ''); assert.match(at({ 箇所: '第1条第2項', 式: '風速 > 5', 原文: '風速５メートル以上の時は、掲揚しないこと' }), /「> 5」/);
+});
+test('原文と食い違う行は、検査には使い、「表の直し」で知らせる。人が確認した行は知らせない', function () {
+  const D = run(doc('第１条　市長は、公告の日から起算して30日間縦覧に供しなければならない。')).docs, r = row({ 開始: '公告日', 終了: '公告日+30', 原文: '公告の日から起算して30日間縦覧に供しなければならない' });
+  const f = X.tableFixes(D, [r], [], [], []); assert.deepStrictEqual([f.use.length, f.unused, Array.from(f.rows, function (x) { return [x.level, x.kind, x.ids].join(' / '); })], [1, 0, ['表の直し / 原文との食い違い / R1']]);
+  assert.strictEqual(X.tableFixes(D, [Object.assign({}, r, { 済: true })], [], [], []).rows.length, 0);
+});
 test('検査に使っていない行と式の誤りを、条文の誤りと分けて、理由ごとにまとめる', function () {
-  const D = run(TBL[0]).docs, good = row({ 原文: '事業者は、次に掲げる日までに届け出なければならない' }), R = [good, Object.assign({}, good, { ID: 'R2', 開始: '', 終了: '' }), Object.assign({}, good, { ID: 'R3', 開始: '', 終了: '' }), Object.assign({}, good, { ID: 'R4', 原文: 'この条文にはない文章' })];
+  const D = run(TBL[0]).docs, good = row({ 終了: '届出日', 原文: '事業者は、次に掲げる日までに届け出なければならない' }), R = [good, Object.assign({}, good, { ID: 'R2', 開始: '', 終了: '' }), Object.assign({}, good, { ID: 'R3', 開始: '', 終了: '' }), Object.assign({}, good, { ID: 'R4', 原文: 'この条文にはない文章' })];
   const f = X.tableFixes(D, R, [], [{ 式: '届出日 <= ', 説明: '' }], []);
   assert.deepStrictEqual(Array.from(f.rows, function (r) { return [r.level, r.kind, r.ids].join(' / '); }), ['表の直し / 検査していない行 / R2、R3', '表の直し / 検査していない行 / R4', '表の直し / 式の誤り / ']);
   assert.deepStrictEqual([f.use.length, f.nuse.length, f.unused], [1, 0, 3]);
@@ -753,6 +815,7 @@ test('番号のない別表の中の号や、「別表第1 2の項」を、正�
   assert.strictEqual(at('第１条　別表のとおり。\n別表（第1条関係）\n(1)　会館\n(2)　体育館', '別表第1号'), '別表');
   const T = '第１条　別表第１、別表第２及び別表第12による。\n別表第１\n２の項　道路\n別表第２\n鉄道\n別表第12\n空港';
   assert.strictEqual(at(T, '別表第1 2の項'), '別表1'); assert.strictEqual(at(T, '別表第12'), '別表12'); assert.strictEqual(at(T, '別表第1の2の項'), '別表1');
+  const U = '第１条　別表による。\n別表（第１条関係）\n１の項　ア　学校\n２の項　ア　病院'; assert.strictEqual(at(U, '別表1の項ア'), '別表'); assert.strictEqual(at(U, '別表2の項(1)'), '別表'); assert.strictEqual(at(U, '別表2'), 'なし');      // 渡した箇所「別表」に「1の項ア」を続けた形
   const B = '第１条　別表第１及び別表第１の２による。\n別表第１\n２の項　道路\n別表第１の２\n鉄道'; assert.strictEqual(at(B, '別表1の2の項'), '別表1'); assert.strictEqual(at(B, '別表第1の2'), '別表1の2'); assert.strictEqual(at(B, '別表1の2の3の項'), '別表1の2');
 });
 test('空白の原因が、覆う規定の条件にあるときは、「遅れて始まる場合だけ」とせず、前提の案も出さない', function () {
@@ -823,12 +886,14 @@ test('見本（期間）の指摘と矛盾', function () {
   const S = X.SAMPLE, r = X.totsugo(S.docs);
   assert.ok(found(r).indexOf('要確認 / 新要綱 / 第1条 / 定義の変更 / 「図書等」') >= 0);
   assert.deepStrictEqual(Array.from(S.rules, function (x) { return X.verifyRule(x, r.docs); }), ['OK', 'OK', 'OK', 'OK']);
+  S.rules.forEach(function (x) { assert.deepStrictEqual(Array.from(X.misread(x, r.docs, S.rules, S.prem)), []); });
   assert.deepStrictEqual(kinds(S.rules, S.prem), ['終わりなし R1', '終わりなし R2', '期間の空白 R4 ← R2,R3']);
 });
 test('見本（金額）の指摘と矛盾', function () {
   const S = X.SAMPLE2, r = X.totsugo(S.docs), N = X.buildNumModel(S.nums, S.nprem || []);
   assert.strictEqual(r.findings.length, 6);
   assert.deepStrictEqual(Array.from(S.nums, function (x) { return X.verifyNum(x, r.docs, {}); }), Array.from(S.nums, function () { return 'OK'; }));
+  S.nums.forEach(function (x) { assert.deepStrictEqual(Array.from(X.misread(x, r.docs, S.nums, [])), []); });
   assert.deepStrictEqual(Array.from(N.jobs).filter(function (j) { return !j.ok && X.probe(j.f, N.units); }).map(function (j) { return j.kind + ' ' + j.ids; }),
     ['額の逆転 N1 と N2', '上限を超える N2 と N4', '上限を超える N3 と N4', '区分の空白 N1 と N2 と N3', '基準の食い違い N5 と N6']);
 });

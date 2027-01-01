@@ -895,7 +895,8 @@ const PERIOD = new RegExp([
 const VAGUE = ['必要があると認め', '必要と認め', '特に必要', '適当と認め', '不適当', '相当の', '正当な理由', 'やむを得ない', '速やかに', '遅滞なく', 'できる限り', '特別の事情'];
 function modality(s) {
   const t = s.replace(/（[^（）]*）/g, '');
-  if (/(?:してはならない|することができない)$/.test(t)) return '禁止';
+  if (/(?:要し|適用し)ないものとする$/.test(t)) return '除外';
+  if (/(?:[てで]はならない|(?<!を超える)ことができない|[しわらかさたばまがけめれ]ないものとする)$/.test(t)) return '禁止';
   if (/努め(?:なければならない|るものとする|ること)$/.test(t)) return '努力義務';
   if (/(?:なければならない|ものとする|するものとする|すること)$/.test(t)) return '義務';
   if (/(?:ことができる|を妨げない)$/.test(t)) return '権限';
@@ -1082,6 +1083,7 @@ function flatAt(at, raw) { const t = norm(at || '').trim().replace(/(\d)\s+(?=\d
 function unitsAt(d, at) {
   const fit = function (u, t) {
     if (t.indexOf(u.at) !== 0) return false; const rest = t.slice(u.at.length), k = rest.match(/^第(\d+)項/);
+    if (/^(?:別表|様式)$/.test(u.at) && /^\d+(?:の\d+)*の?項/.test(rest)) return true;          // 番号のない「別表」に「1の項ア」を続けた形。「別表1」があれば、長いほうを採る
     if (/^(?:\d|（\d+番目）)/.test(rest) || /^(?:別表|様式)$/.test(u.at) && /^第\d+(?![\d号条項])/.test(rest)) return false;      // 「別表1」と「別表12」、番号のない「別表」と「別表第1」
     if (u.para.lines && /^の?項/.test(rest)) return false;                                      // 「別表1の2の項」は、別表1の2ではなく、別表1の「2の項」
     return u.para.lines ? !/^の\d/.test(rest) || /^(?:の\d+)+の項/.test(rest) : !/^(?:第\d+条|の\d)/.test(rest) && !(k && +k[1] !== u.para.n);
@@ -1433,13 +1435,14 @@ function toSmt(f, map) {
 const KURAI = { 億: 1e8, 千万: 1e7, 百万: 1e6, 十万: 1e5, 万: 1e4, 千: 1e3, 百: 100 };
 const UNIT = '円|パーセント|％|%|平方メートル|㎡|m2|立方メートル|㎥|m3|ヘクタール|ha|キロメートル|km|メートル|デシベル|dB|歳|人|件|回|戸|台|基|本|個|トン|キログラム|kg|キロワット|kW|リットル|L|ppm|mg/L|倍|割|室|床|点|日間?|週間|か月|箇月|年間';
 const DAYU = /^(?:日間?|週間|か月|箇月|年間)$/, INTU = /^(?:円|人|件|回|戸|台|基|本|個|歳|室|床|日間?|週間|か月|箇月|年間)$/;
-function kanjiNum(s) { if (/^[〇一二三四五六七八九]{2,}$/.test(s)) return +s.replace(/./g, function (c) { return '〇一二三四五六七八九'.indexOf(c); }); const D = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }; let tot = 0, sec = 0, cur = 0; s.split('').forEach(function (c) { if (D[c]) cur = D[c]; else if (c === '十' || c === '百' || c === '千') { sec += (cur || 1) * { 十: 10, 百: 100, 千: 1000 }[c]; cur = 0; } else { tot += (sec + cur || 1) * { 万: 1e4, 億: 1e8 }[c]; sec = cur = 0; } }); return tot + sec + cur; }
+function kanjiNum(s) { const k = s.split('・'); if (k[1]) return +(kanjiNum(k[0]) + '.' + k[1].replace(/./g, function (c) { return '〇一二三四五六七八九'.indexOf(c); })); if (/^[〇一二三四五六七八九]+$/.test(s)) return +s.replace(/./g, function (c) { return '〇一二三四五六七八九'.indexOf(c); }); const D = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }; let tot = 0, sec = 0, cur = 0; s.split('').forEach(function (c) { if (D[c]) cur = D[c]; else if (c === '十' || c === '百' || c === '千') { sec += (cur || 1) * { 十: 10, 百: 100, 千: 1000 }[c]; cur = 0; } else { tot += (sec + cur || 1) * { 万: 1e4, 億: 1e8 }[c]; sec = cur = 0; } }); return tot + sec + cur; }
 function digitNum(s) { let t = 0, m; const re = /(\d[\d,]*(?:\.\d+)?)(億|千万|百万|十万|万|千|百)?/g; while ((m = re.exec(s))) t += parseFloat(m[1].replace(/,/g, '')) * (m[2] ? KURAI[m[2]] : 1); return Math.round(t * 1e6) / 1e6; }
+const KSU = '(?!〇+(?![〇・一二三四五六七八九]))[〇一二三四五六七八九十百千万億]+(?:・[〇一二三四五六七八九]+)?';          // 「二二・五」「二〇〇」。書式の「〇〇円」は数ではない
 function numbers(t) {
-  const re = new RegExp('(\\d+)分の(\\d+(?:\\.\\d+)?)|((?:\\d[\\d,]*(?:\\.\\d+)?(?![\\d,])(?:億|千万|百万|十万|万|千|百)?)+)(' + UNIT + ')|([一二三四五六七八九十百千]+)分の([一二三四五六七八九十百千]+)|([一二三四五六七八九十百千万億]+)(' + UNIT + ')', 'g'), out = []; let m;
+  const re = new RegExp('(\\d[\\d,]*)分の(\\d+(?:\\.\\d+)?)|((?:\\d[\\d,]*(?:\\.\\d+)?(?![\\d,])(?:億|千万|百万|十万|万|千|百)?)+)(' + UNIT + ')|([一二三四五六七八九十百千]+)分の([一二三四五六七八九十百千]+)|(' + KSU + ')(' + UNIT + ')', 'g'), out = []; let m;
   while ((m = re.exec(t))) {
     const end = m.index + m[0].length, tail = t.slice(end, end + 14), c = tail.match(/^(?:（[^）]*）)?(以上|以下|未満|を超え(?:ない|ず)|を超え|超|を上限|を限度|以内|まで|に満たない)/);
-    const last = t.slice(0, m.index), u = m[4] || m[8] || '割合', wari = m[1] ? Math.round(m[2] / m[1] * 1e12) / 1e12 : m[5] ? kanjiNum(m[6]) / kanjiNum(m[5]) : 0;
+    const last = t.slice(0, m.index), u = m[4] || m[8] || '割合', wari = m[1] ? Math.round(m[2] / digitNum(m[1]) * 1e12) / 1e12 : m[5] ? kanjiNum(m[6]) / kanjiNum(m[5]) : 0;
     if (/[第数]$/.test(last) || u === '日' && /月$/.test(last)) continue;                      // 第3回・数人・4月1日
     const pre = t.slice(Math.max(0, m.index - 30), m.index).replace(/（[^（）]*）/g, ''), n = pre.match(/([一-龠々ァ-ヶー]{2,})[^一-龠々ァ-ヶー\d、。]{0,6}$/), was = out[out.length - 1];      // 「20ヘクタール以上50ヘクタール未満」の2つ目は、前の数値と同じ物
     out.push({ raw: m[0], v: u === '割合' ? wari : m[7] ? kanjiNum(m[7]) : digitNum(m[3]), u: u.replace('％', '%').replace('パーセント', '%').replace('㎡', '平方メートル').replace('m2', '平方メートル').replace('㎥', '立方メートル').replace('m3', '立方メートル'), c: c ? c[1] : '', noun: u === '歳' ? '年齢' : was && was.c && was.end + was.c.length === m.index ? was.noun : n ? n[1] : '', i: m.index, end: end });
@@ -1492,7 +1495,7 @@ function checkNumbers(d, byId, add, docs) {
     (u.para.lines ? u.para.lines.map(function (l) { return { t: l, s: '' }; }) : [{ t: u.para.text, s: '' }].concat(u.para.items.map(function (i) { return { t: i.text, s: gName(i.n) }; }))).forEach(function (p) {
       let m; range.lastIndex = 0;
       while ((m = range.exec(p.t))) {
-        const a = SCALE[m[2]] || [1, m[2]], b = SCALE[m[5]] || [1, m[5]], val = function (s) { const k = s.split('・'); return /\d/.test(s) ? digitNum(s) : (k[0] === '〇' ? 0 : kanjiNum(k[0])) + (k[1] ? +('0.' + k[1].replace(/./g, function (c) { return '〇一二三四五六七八九'.indexOf(c); })) : 0); }, lo = val(m[1]) * a[0], hi = val(m[4]) * b[0], point = m[3] === '以上' && m[6] === '以下';
+        const a = SCALE[m[2]] || [1, m[2]], b = SCALE[m[5]] || [1, m[5]], val = function (s) { return /\d/.test(s) ? digitNum(s) : kanjiNum(s); }, lo = val(m[1]) * a[0], hi = val(m[4]) * b[0], point = m[3] === '以上' && m[6] === '以下';
         if (a[1] === b[1] && (lo > hi + 1e-9 || !point && Math.abs(lo - hi) <= 1e-9) && src.indexOf(m[0]) >= 0) add('誤り', u.at + p.s, '範囲の逆転', '「' + m[0] + '」', '下限が上限以上で、当てはまる場合がありません', '数値と「以上」「未満」を確かめる');
       }
     });
@@ -1578,6 +1581,111 @@ function verifyNum(r, docs, C) {
   if (!r.項目) e.push('項目が空'); if (NKUBUN.indexOf(r.区分) < 0) e.push('区分が不正'); if (!r.式) e.push('式が空');
   try { if (r.条件) nparser(r.条件, C).cond(); if (r.式) { if (r.区分 === '基準') nparser(r.式, C).cond(); else nparser(r.式, C).num(); } } catch (x) { e.push('式の誤り: ' + x.message); }
   return e.length ? '要修正：' + e.join('、') : 'OK';
+}
+
+// ───────── N2b. 条件表の行と原文の突き合わせ（数字・境目・日数・文末。意味は見ない） ─────────
+const MONTH = '(?:か|箇|ヶ|ケ|カ|ヵ)?月', FLIP = { '<': '>', '>': '<', '<=': '>=', '>=': '<=', '=': '=' }, NEG = { '<': '>=', '>': '<=', '<=': '>', '>=': '<' };
+const close = function (a, b) { return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)); };
+const bare = function (s) { return tight(norm(s || '').replace(/^\s*\(\d+\)\s*/, '')).replace(/。$/, ''); };
+/** 文の中の日数・月数。「4月1日」「平成11年」は日付なので除く。d は日、m は月 */
+function spans(t) {
+  const re = new RegExp('(?<![\\d.,第一二三四五六七八九十百])(\\d+|[一二三四五六七八九十百]+)(日|週間|' + MONTH + '|年)(?=間|以内|以上|以下|以前|未満|前|後|を経過|が経過|を超え|とする|まで|の間|の期間|[。、）]|$)', 'g'), out = []; let m;
+  t = t.replace(new RegExp('(?<![\\d第成和正治])(\\d{1,2}|[一二三四五六七八九十]+)年(\\d+|[一二三四五六七八九十]+)(?:か|箇|ヶ|ケ|カ|ヵ)月', 'g'), function (x, a, b) { const n = function (s) { return /^\d/.test(s) ? +s : kanjiNum(s); }; return n(a) * 12 + n(b) + 'か月'; });      // 一年六箇月
+  while ((m = re.exec(t))) {
+    const pre = noParen(t.slice(0, m.index)), post = t.slice(re.lastIndex), n = /^\d/.test(m[1]) ? +m[1] : kanjiNum(m[1]), u = m[2].slice(-1);
+    const from = /から(?:起算して)?、?$/.test(pre); if (/[月年]$/.test(pre) || u === '年' && (n >= 1000 || /(?:明治|大正|昭和|平成|令和)$/.test(pre)) || /^まで/.test(post) && !from) continue;
+    out.push({ raw: m[0], d: u === '日' ? n : u === '間' ? n * 7 : 0, m: u === '年' ? n * 12 : u === '月' ? n : 0, back: /^間?前/.test(post) || !from && /^以内に[^、。]{1,10}た/.test(post) || /(?:前|過去)$/.test(pre), day1: /から起算して、?$/.test(pre) && !/翌日から起算して、?$/.test(pre), loose: /^間?(?:以上|後|[をが]経過した|[をが]経過後|を超え)/.test(post) });
+  }
+  return out;
+}
+/** 日付の式の足し引き。「+1か月-1」は1つにまとめる */
+function shifts(s) {
+  const t = hideNames(s || '').replace(/＋/g, '+').replace(/[－−]/g, '-'), one = '([+-])\\s*(\\d+)\\s*(日間?|週間?|' + MONTH + '間?|年間?)?';
+  return (t.match(new RegExp('(?:' + one + '\\s*)+', 'g')) || []).map(function (r) {
+    const o = { raw: r.replace(/\s/g, ''), d: 0, m: 0 }; let x; const re = new RegExp(one, 'g');
+    while ((x = re.exec(r))) { const n = (x[1] + x[2]) * 1, u = x[3] || ''; if (/月/.test(u)) o.m += n; else if (/^年/.test(u)) o.m += n * 12; else o.d += /^週/.test(u) ? n * 7 : n; }
+    return o;
+  }).filter(function (o) { return o.m || Math.abs(o.d) > 1; });          // ±1日は「翌日」「前日」
+}
+function misreadDays(r, T, whole, same, prem) {
+  const out = [], cells = [r.開始, r.終了], mine = [].concat.apply([], cells.map(shifts));
+  const sets = [].concat.apply([], prem.map(function (p) { const m = hideNames(p.式 || '').match(/^\s*([^\s<>=+\-]+)\s*[=＝]([^<>=＝]+)$/); return m && cells.some(function (c) { return hideNames(c || '').split(/[\s+\-＋－−,(),、]+/).indexOf(m[1]) >= 0; }) ? shifts(showName(m[2])) : []; }));
+  const all = spans(whole), own = /翌日|起算日/.test(cells.join()), D = spans(T).filter(function (x) { return x.m || x.d > 1; });
+  const want = function (x) { return (x.back ? -1 : 1) * (x.d - (x.day1 && !x.back ? 1 : 0)); };
+  const fits = function (k, x) { if (x.m) return k.m === (x.back ? -x.m : x.m) && Math.abs(k.d) <= 1; return !k.m && (k.d === want(x) || (x.loose || own) && Math.abs(Math.abs(k.d) - x.d) <= 1); };
+  const near = function (k, x) { return x.m ? Math.abs(k.m) === x.m : !k.m && Math.abs(Math.abs(k.d) - x.d) <= 1; };
+  const any = function (L, f) { return function (k) { return L.some(function (x) { return f(k, x); }); }; };
+  mine.concat(sets).forEach(function (k, i) {
+    if (any(D, fits)(k) || /延長/.test(T) && D.some(function (y) { return all.some(function (z) { return y.m ? z.m && k.m === y.m + z.m : z.d && Math.abs(k.d - y.d - z.d) <= 1; }); })) return; const x = D.filter(function (y) { return near(k, y); })[0], v = x && want(x);
+    if (x) out.push((i < mine.length ? '式' : '前提') + 'の「' + k.raw + '」が、原文の「' + x.raw + (x.back && !/前/.test(x.raw) ? '（前）' : '') + '」と合わない（' + (x.back || x.m || Math.abs(k.d) === x.d && !x.day1 ? '原文どおりなら' : x.day1 ? '起算する日を1日目と数えると' : '「から」の前の日を数えなければ') + '「' + (x.back ? '-' : '+') + (x.m ? (x.m % 12 ? x.m + 'か月' : x.m / 12 + '年') : Math.abs(v)) + '」）');
+    else if (i < mine.length && (D.length || !/第\d|[同前][条項号]|規則|別に定め/.test(T) && !any(all, fits)(k))) out.push('式の「' + k.raw + '」が、原文の' + (D.length ? '日数（' + D.map(function (y) { return '「' + y.raw + '」'; }).join('') + '）と合わない' : '欄にない') + (any(all, fits)(k) ? '（同じ条にはある）' : ''));
+  });
+  const pool = mine.concat(sets, [].concat.apply([], same.map(function (x) { return shifts(x.開始).concat(shifts(x.終了)); })));
+  if (D.length && !mine.length && !pool.some(any(D, near))) out.push('原文の' + D.map(function (y) { return '「' + y.raw + '」'; }).join('') + 'が、式にない');
+  return out;
+}
+/** 文の中の数値すべて。万・割・分の・% の書き方の違いを吸収する */
+function looseNums(t) {
+  const out = []; let m; const re = new RegExp('(\\d[\\d,]*|[一二三四五六七八九十百千]+)分の(\\d+(?:\\.\\d+)?|[一二三四五六七八九十百千]+)|((?:\\d[\\d,]*(?:\\.\\d+)?(?:億|千万|百万|十万|万|千|百)?)+)|(' + KSU + ')', 'g'), val = function (x) { return /^\d/.test(x) ? digitNum(x) : kanjiNum(x); };
+  while ((m = re.exec(t))) { const v = m[1] ? val(m[2]) / val(m[1]) : m[3] ? digitNum(m[3]) : kanjiNum(m[4]), u = t.slice(re.lastIndex); out.push(v); if (m[1]) out.push(v * 100); if (m[1] && val(m[1]) >= 100) out.push(val(m[1])); if (/^割/.test(u)) out.push(v * 10); if (/^週/.test(u)) out.push(v * 7); if (/^年/.test(u)) out.push(v * 12); }      // 率は百分率で、年は月で書くことがある
+  const rate = /につき|ごと|当たり|あたり|除し/.test(t) ? [].concat.apply([], out.map(function (a) { return out.map(function (b) { return a / b; }); })) : [];
+  return [].concat.apply(rate.concat(/半額|半分|過半|半数/.test(t) ? [0.5, 50] : []), out.map(function (v) { return v > 100 ? [v] : [v, v / 10, v / 100, 1 - v, 1 - v / 10, 1 - v / 100]; }));
+}
+/** numbers() の単位の表にない単位（キロリットル、面など）の「○以上」「○以内」 */
+function odd(t) {
+  const re = new RegExp('(\\d[\\d,]*(?:\\.\\d+)?(?:億|千万|百万|十万|万|千|百)?|(?<![〇一二三四五六七八九十百千万億・])' + KSU + ')((?!分の)[ァ-ヶーA-Za-z一-龠\\/]{0,10}?)(以上|以下|未満|を超え(?:ない|ず)|を超え|以内|に満たない)', 'g'), out = []; let m; const known = new RegExp('^(?:' + UNIT + ')$');
+  while ((m = re.exec(t))) if (!known.test(m[2]) && !/[第月]$/.test(t.slice(0, m.index))) out.push({ raw: m[1] + m[2], v: /^\d/.test(m[1]) ? digitNum(m[1]) : kanjiNum(m[1]), u: m[2], c: m[3], end: m.index + m[1].length + m[2].length, odd: true });
+  return out;
+}
+function misreadNums(r, T, whole, same, prem, stem) {
+  const wari = {}; T = T.replace(/「[^」]*」とあるのは/g, '').replace(/([\d一二三四五六七八九])割([\d一二三四五六七八九])分/g, function (x, a, b) { const n = function (s) { return /\d/.test(s) ? +s : kanjiNum(s); }, k = n(a) * 10 + n(b) + '%'; wari[k] = x; return k; });
+  const out = [], C = consts(prem), q = function (L) { return L.map(function (x) { return '「' + x + '」'; }).join(''); };
+  const read = function (x) { const p = function (s, cond) { try { return s ? nparser(s, C)[cond ? 'cond' : 'num']() : null; } catch (e) { return null; } }; return [p(x.条件, true), p(x.式, x.区分 === '基準')].filter(Boolean); };
+  const nums = function (f) {             // 掛け算は、かける数をまとめて1つの率とみる（設置費 * 1/2 → 1/2）
+    const L = [], go = function (x, k) { if (!x || typeof x !== 'object') return; if (x.k === 'mul') return go(x.a, k ? qM(k, x.q) : x.q); const v = x.k === 'n' ? k ? qM(k, x.q) : x.q : k; if (v) L.push(v.n < 0n ? Q_(-v.n, v.d) : v); if (x.k !== 'n') ['a', 'b', 'l', 'r'].forEach(function (i) { go(x[i]); }); };
+    go(f); return L.filter(function (v) { return v.n && !(v.n === 1n && v.d === 1n); });
+  };
+  const show = function (v) { return v.d === 1n ? String(v.n) : v.d <= 12n ? v.n + '/' + v.d : String(qNum(v)); }, F = read(r), mine = [].concat.apply([], F.map(nums)), L = looseNums(T), W = looseNums(whole);
+  const marks = function (t) { return numbers(t).concat(odd(t)).map(function (x) {
+    const over = /^を?超/.test(x.c) && t.slice(x.end).match(/^(?:（[^）]*）)?を超え(?:て|る)?(?:こと(?:が|は)?でき(?:ない|ず)|ことのない|はならない)/), c = over ? over[0] : x.c;
+    return { u: x.u, raw: (wari[x.raw] || x.raw) + c, v: x.v, pct: x.u === '%' ? 100 : x.u === '割' ? 10 : 1, strong: !x.odd && !DAYU.test(x.u) && (!!c || /^(?:円|割合|%|割)$/.test(x.u)), op: over ? '<=' : x.c in LOW ? (LOW[x.c] ? '>=' : '>') : x.c in HIGH ? (HIGH[x.c] ? '<=' : '<') : '' };
+  }); }, N = marks(T);
+  const hit = function (x, v) { return close(x.v, v) || close(x.v / x.pct, v) || (x.pct > 1 || x.u === '割合') && close(x.v / x.pct * 100, v) || x.pct > 1 && close(1 - x.v / x.pct, v); };
+  const cmps = function (f, neg) {
+    if (!f) return []; if (f.k === 'not') return cmps(f.a, !neg); if (f.k === 'and' || f.k === 'or') return cmps(f.a, neg).concat(cmps(f.b, neg));
+    const k = function (e) { return e.k === 'n' ? e.q : e.k === 'mul' ? nums(e)[0] : null; };          // 延べ面積 * 1/2 なら、1/2
+    if (f.k !== 'cmp' || f.op === '=' || !k(f.l) === !k(f.r)) return [];
+    const op = k(f.l) ? FLIP[f.op] : f.op; return [{ op: neg ? NEG[op] : op, q: k(f.l) || k(f.r) }];
+  };
+  const not = r.区分 === '基準' && /[しらき]ない|禁|除く/.test((T + '。' + stem).replace(/なければならない|を超え[^。]{0,8}ない/g, ''));
+  const rest = not || /その他|以外|除く|ただし|でない/.test(T);          // 「その他の場合」や、「5メートル以上の時は掲揚しない」は、裏返した式になる
+  const amount = r.区分 === '基準' ? [] : [].concat.apply([], read({ 式: r.式 }).map(nums));          // 「4メートル以上を確保する」を、幅員 < 4 の場合の下限 4 と書いた行
+  if (!/ならば/.test(r.条件 + r.式)) [].concat.apply([], F.map(function (f) { return cmps(f); })).forEach(function (c) {
+    const at = function (L) { return L.filter(function (x) { return x.op && x.u !== '級' && hit(x, qNum(c.q)); }); }, own = at(N), B = own.length || L.some(function (x) { return close(x, qNum(c.q)); }) ? own : at(marks(whole));      // 原文の欄にない数字は、同じ条の中で探す
+    if (!B.length || B.some(function (x) { return x.op === c.op || (rest || !own.length || amount.some(function (v) { return !qC(v, c.q); })) && x.op === NEG[c.op]; })) return;
+    out.push('原文は' + q(uniq(B.map(function (x) { return x.raw; }))) + 'なのに、式は「' + c.op + ' ' + show(c.q) + '」');
+  });
+  const given = nlex((r.条件 || '') + ' ' + (r.式 || '')).filter(function (w) { return C[w]; }).map(function (w) { return C[w]; });      // 前提で決めた率は、原文になくてよい
+  const side = [].concat.apply([], read({ 条件: r.条件 }).map(nums)); F.forEach(function (f) { walk(f, function (x) { if (x.k === 'floor' || x.k === 'ceil') side.push(x.b.q); }); });      // 条件と端数の単位は、柱書きや別の項から取ることが多い。同じ条にあればよい
+  const inW = function (v) { return W.some(function (x) { return close(x, qNum(v)); }); };
+  const head = stem && bare(stem).indexOf(bare(r.原文)) < 0 ? looseNums(stem) : [];      // 号の行なら、柱書きの数字も使ってよい
+  const no = mine.filter(function (v) { return !head.some(function (x) { return close(x, qNum(v)); }) && !given.some(function (g) { return !qC(g, v); }) && !L.some(function (x) { return close(x, qNum(v)); }) && !(side.some(function (g) { return !qC(g, v); }) && inW(v)); }), at = no.filter(inW);
+  if (no.length) out.push('式の' + q(uniq(no.map(show))) + 'が、原文の欄にない' + (at.length ? '（' + (at.length < no.length ? q(uniq(at.map(show))) + 'は、' : '') + '同じ条にはある。別の区分の数字か、原文の写し漏れでないか）' : ''));
+  const pool = mine.concat([].concat.apply([], same.map(function (x) { return [].concat.apply([], read(x).map(nums)); }))).map(qNum);
+  const per = /につき|ごと|当たり|あたり/.test(T) ? L : [];          // 「1万円ごとに20円」を 20/10000 と書いた式
+  const lost = N.filter(function (x) { return x.strong && x.v && !(x.v === 1 && x.pct === 1) && !pool.some(function (v) { return hit(x, v) || x.u === '割合' && v >= 100 && close(1 / x.v, v) || per.some(function (y) { return y && close(x.v / y, v); }); }); });
+  if (lost.length) out.push('原文の' + q(uniq(lost.map(function (x) { return x.raw; }))) + 'が、式にない');
+  return out;
+}
+/** 条件表の行が原文と食い違っていそうな所。正しい行でも出ることがあるので、検査からは外さず、人に知らせるだけにする。
+    rows は同じ表の全部の行（1つの原文を分けた行は、合わせて見る）、prem はその表の前提 */
+function misread(r, docs, rows, prem) {
+  const d = docOf(r, docs), c = bare(r.原文), u = d && unitsAt(d, r.箇所).filter(function (x) { return inSource(x, r.原文); })[0]; if (!u || /準用/.test(c)) return [];      // 準用の数字は、準用先の条にある
+  const T = norm(r.原文), whole = (u.art ? u.art.paras : [u.para]).map(paraText).join('。'), num = r.項目 !== undefined;
+  const same = rows.filter(function (x) { return x !== r && x.文書 === r.文書 && x.原文; }).filter(function (x) { const b = bare(x.原文); return b.indexOf(c) >= 0 || b.length >= 6 && c.indexOf(b) >= 0; });
+  const out = (num ? misreadNums : misreadDays)(r, T, whole, same, prem, u.para.text);
+  if (!num) { const s = splitSentences(u.para.text).filter(function (x) { return tight(x).indexOf(c) >= 0; })[0], m = s && modality(s); if (/^(?:義務|努力義務|権限|禁止)$/.test(m || '') && m !== r.区分) out.push('区分は「' + r.区分 + '」なのに、原文の文末は「' + m + '」の書き方'); }
+  return out;
 }
 
 // ───────── N3. 検査の組立て ─────────
@@ -1676,6 +1784,7 @@ function tableFixes(docs, rules, nums, prem, nprem) {
   const pick = function (L, fn) { return L.filter(function (r) { const v = fn(r); if (v === 'OK') return true; const k = v.replace(/^要修正：/, ''); (why[k] = why[k] || []).push(r.ID || '（IDなし）'); return false; }); };
   const use = pick(rules, function (r) { return verifyRule(r, docs); }), nuse = pick(nums, function (r) { return verifyNum(r, docs, C); }), M = buildModel(use, prem), N = buildNumModel(nuse, nprem);
   Object.keys(why).forEach(function (k) { add('検査していない行', why[k].join('、'), k); });
+  [[use, rules, prem], [nuse, nums, nprem]].forEach(function (k) { k[0].forEach(function (r) { const L = r.済 ? [] : misread(r, docs, k[1], k[2]); if (L.length) add('原文との食い違い', r.ID || '（IDなし）', L.join('。') + '。原文と見比べてください。この行は検査に使っています。正しければ「条件表」で「原文と見比べて確認した」を押すと、次の検査から出なくなります'); }); });
   M.errors.concat(N.errors).forEach(function (e) { add('式の誤り', '', e); });
   const near = nearNames(M.names, M.groups).concat(nearNames(N.names, N.groups)); if (near.length) add('名前のゆれ', '', '同じ物を別の名前で書いていないか確認してください。別の名前は別の物として調べるため、矛盾を見落とします', near.join('、'));
   return { rows: rows, use: use, nuse: nuse, unused: rules.length + nums.length - use.length - nuse.length, M: M, N: N };
@@ -1862,7 +1971,7 @@ async function writeWork(who, m, store, force) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2027-01-01a';
+const VERSION = '2027-01-01b';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -2017,10 +2126,11 @@ const VIEWS = {
   },
   条件表: function () {
     const docs = S.docs.length ? need().res.docs : [], stray = strayRows(S.rules.concat(S.nums), docs), off = S.rules.filter(function (r) { return verifyRule(r, docs) !== 'OK'; }).concat(S.nums.filter(function (r) { return verifyNum(r, docs, consts(S.nprem)) !== 'OK'; })).filter(function (r) { return stray.indexOf(r) < 0; }).map(function (r) { return r.ID || '（IDなし）'; });
+    const odds = [[S.rules, S.prem, verifyRule], [S.nums, S.nprem, verifyNum]].reduce(function (z, k) { return z.concat(k[0].filter(function (r) { return !r.済 && k[2](r, docs, consts(k[1])) === 'OK' && misread(r, docs, k[0], k[1]).length; })); }, []).map(function (r) { return r.ID || '（IDなし）'; });
     const cards = S.rules.map(function (r, i) {
       const st = h('div', { cls: 'sub' }), box = h('div', { cls: 'item' }), ok = btn('', function () { r.済 = !r.済; chk(); });
       const edit = function (k, v) { r[k] = v; r.手 = true; r.済 = false; V = null; chk(); };      // 直したら、確認はやり直し
-      const chk = function () { const v = verifyRule(r, docs); ok.textContent = r.済 ? '確認済みを取り消す' : '原文と見比べて確認した'; st.textContent = (v === 'OK' ? '式と原文を確認できました' : v) + (r.済 ? '。人が確認済み' : '。人の確認がまだです'); box.className = 'item ' + (v !== 'OK' ? 'err' : r.済 ? 'ok' : 'warn'); };
+      const chk = function () { const v = verifyRule(r, docs), w = v === 'OK' ? misread(r, docs, S.rules, S.prem) : []; ok.textContent = r.済 ? '確認済みを取り消す' : '原文と見比べて確認した'; st.textContent = (w.length ? '原文と合わないおそれ：' + w.join('。') : v === 'OK' ? '式は読め、原文との食い違いは見つかりませんでした' : v) + (r.済 ? '。人が確認済み' : '。人の確認がまだです'); st.style.color = w.length && !r.済 ? 'var(--red)' : ''; box.className = 'item ' + (v !== 'OK' ? 'err' : r.済 ? 'ok' : 'warn'); };
       const inp = function (k, cls, ph) { return h('label', { cls: 'f ' + (cls || '') }, k, h('input', { value: r[k] || '', placeholder: ph || '', oninput: function (e) { edit(k, e.target.value); } })); };
       const sel = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, ['義務', '努力義務', '権限', '禁止'].map(function (o) { const x = h('option', {}, o); if (r.区分 === o) x.selected = true; return x; }));
       box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('主体'), inp('行為'), inp('対象'), inp('覆う規定', '', '例：R2,R3'), inp('開始', '', '縦覧満了日+1'), inp('終了', '', '完了告示日'), inp('条件', 'span2', '事後調査あり かつ 廃止 でない')),
@@ -2031,7 +2141,7 @@ const VIEWS = {
     const C = consts(S.nprem), ncards = S.nums.map(function (r, i) {
       const st = h('div', { cls: 'sub' }), box = h('div', { cls: 'item' }), ok = btn('', function () { r.済 = !r.済; chk(); });
       const edit = function (k, v) { r[k] = v; r.手 = true; r.済 = false; V = null; chk(); };      // 直したら、確認はやり直し
-      const chk = function () { const v = verifyNum(r, docs, consts(S.nprem)); ok.textContent = r.済 ? '確認済みを取り消す' : '原文と見比べて確認した'; st.textContent = (v === 'OK' ? '式と原文を確認できました' : v) + (r.済 ? '。人が確認済み' : '。人の確認がまだです'); box.className = 'item ' + (v !== 'OK' ? 'err' : r.済 ? 'ok' : 'warn'); };
+      const chk = function () { const v = verifyNum(r, docs, consts(S.nprem)), w = v === 'OK' ? misread(r, docs, S.nums, S.nprem) : []; ok.textContent = r.済 ? '確認済みを取り消す' : '原文と見比べて確認した'; st.textContent = (w.length ? '原文と合わないおそれ：' + w.join('。') : v === 'OK' ? '式は読め、原文との食い違いは見つかりませんでした' : v) + (r.済 ? '。人が確認済み' : '。人の確認がまだです'); st.style.color = w.length && !r.済 ? 'var(--red)' : ''; box.className = 'item ' + (v !== 'OK' ? 'err' : r.済 ? 'ok' : 'warn'); };
       const inp = function (k, cls, ph) { return h('label', { cls: 'f ' + (cls || '') }, k, h('input', { value: r[k] || '', placeholder: ph || '', oninput: function (e) { edit(k, e.target.value); } })); };
       const sel = h('select', { onchange: function (e) { edit('区分', e.target.value); } }, NKUBUN.map(function (o) { const x = h('option', {}, o); if (r.区分 === o) x.selected = true; return x; }));
       box.append(h('div', { cls: 'fields' }, inp('ID'), inp('文書', 'nmf'), inp('箇所'), h('label', { cls: 'f' }, '区分', sel), inp('項目', '', '補助額'), inp('単位', '', '円'), inp('条件', 'span2', '設置費 > 50000 かつ 設置費 <= 100000'), inp('式', 'span2', '小さい方(設置費 * 1/2, 40000)')),
@@ -2049,6 +2159,7 @@ const VIEWS = {
           if (!confirm(rowsByDoc(L) + 'を、条件表から消します。消す前の状態は「前の段階に戻る」に残ります。')) return;
           record('行をまとめて消す前'); dropRows(S, L); touched(); draw(); say(L.length + '行を消しました。元に戻すときは、上の「前の段階に戻る」を使ってください。'); }))) : null,
       off.length ? h('p', { style: 'color:var(--red);font-weight:700' }, (S.rules.length + S.nums.length) + '行のうち' + off.length + '行（' + off.slice(0, 10).join('、') + (off.length > 10 ? 'など' : '') + '）は、式か原文に直すところがあり、矛盾検査に使いません。赤い印の行を直してください。') : null,
+      odds.length ? h('p', { style: 'color:var(--red);font-weight:700' }, odds.length + '行（' + odds.slice(0, 10).join('、') + (odds.length > 10 ? 'など' : '') + '）は、式や区分が原文と合わないおそれがあります。行の下の赤い字を見て、原文と見比べてください。矛盾検査には使います。') : null,
       S.notes.length ? [h('h3', {}, 'AIの注 ' + S.notes.length + '件'), h('p', { cls: 'sub' }, '式に書けなかった条件や、読み方の説明です。検査には使いません。矛盾検査の結果を読むときの参考にしてください。'), h('details', {}, h('summary', {}, '注を見る'), S.notes.map(function (t, i) { return h('div', { cls: 'row' }, h('span', { style: 'flex:1 1 320px' }, t), btn('消す', function () { record('行を消す前'); S.notes.splice(i, 1); draw(); })); }))] : null,
       h('h3', {}, '期間の規定'), cards, h('div', { cls: 'row' }, btn('期間の行を足す', function () { S.rules.push({ ID: 'R' + (S.rules.length + 1), 文書: '', 箇所: '', 主体: '', 行為: '', 対象: '', 区分: '義務', 条件: '', 開始: '', 終了: '', 覆う規定: '', 原文: '' }); draw(); })),
       h('h3', {}, '期間の前提'), h('p', { cls: 'sub' }, '日の前後関係と、日が来ない場合を書きます。例：縦覧満了日 = 公告日+29　／　廃止 ならば 発生(完了告示日) でない'), premBox(S.prem),
@@ -2218,6 +2329,7 @@ function sheetBtn() { return btn('スプレッドシートに書き出す', func
 function tables() {
   const docs = A.res.docs, C = consts(S.nprem), T = todo(), first = {}, H = ['文書', '箇所', '問い', 'AIの回答', '根拠', '理由', '機械検証', '人の判断'], qa = function (q) { const a = S.ans[q.key] || {}; return [q.doc, q.at, q.ask, a.answer, a.quote, a.reason, a.check, S.human[q.key]]; }; T.forEach(function (x) { first[x.q.key] = 1; });
   const list = function (L, K, fn) { return [K.concat(['機械の点検', '人の確認'])].concat(L.map(function (r) { return K.map(function (k) { return r[k]; }).concat([fn(r), r.済 ? '確認済' : '']); })); };
+  const check = function (L, prem, fn) { return function (r) { const v = fn(r), w = v === 'OK' ? misread(r, docs, L, prem) : []; return w.length ? '原文と合わないおそれ：' + w.join('。') : v; }; };
   return [{ name: TODO, rows: [['見る理由'].concat(H)].concat(T.map(function (x) { return [x.why].concat(qa(x.q)); })) },
     { name: '矛盾検査', rows: [['判定', '種類', '規定', '内容', '起こる例', '起こらないなら足す前提']].concat(!V ? [['', '', '', 'まだ検査していません', '', '']] : V.rows.map(function (r) { return [r.level, r.kind, r.ids, r.msg, r.ex, (r.fix || []).join('　')]; })) },
     { name: '調べ方の注', rows: [['種類', '内容']].concat(!V ? [] : V.notes.map(function (t) { return ['検査', t]; }).concat(V.auto.map(function (t) { return ['名前から決めた前提', t]; }))) },
@@ -2225,8 +2337,8 @@ function tables() {
     { name: '条の対応', rows: [['文書', '旧版', '新版', '変化']].concat(A.res.moves.map(function (m) { return [m.doc, m.from, m.to, m.kind]; })) },
     { name: '引用一覧', rows: [['文書', '箇所', '条文の表記', '読み取った引用', '後に続く文', '引用先', '書き出し']].concat(A.res.every.map(function (r) { return [r.doc, r.at, r.raw, r.label, r.tail, r.to, r.head]; })) },
     { name: 'AI確認', rows: [H].concat(A.Q.filter(function (q) { return first[q.key]; }).concat(A.Q.filter(function (q) { return !first[q.key]; })).map(qa)) },
-    { name: '条件表', rows: list(S.rules, RK, function (r) { return verifyRule(r, docs); }) },
-    { name: '金額・基準値', rows: list(S.nums, NK, function (r) { return verifyNum(r, docs, C); }) },
+    { name: '条件表', rows: list(S.rules, RK, check(S.rules, S.prem, function (r) { return verifyRule(r, docs); })) },
+    { name: '金額・基準値', rows: list(S.nums, NK, check(S.nums, S.nprem, function (r) { return verifyNum(r, docs, C); })) },
     { name: '数値の一覧', rows: [['箇所', '直前の語', '条文の表記', '以上・以下など', '読み取った値']].concat(A.N) },
     { name: '条文の分解', rows: [['文書', '箇所', '主体', '区分', '期間', '条件', '例外・限定', 'あいまいな語']].concat(A.B.map(function (b) { return [b.doc, b.at, b.subject, b.modality, b.period, b.cond, b.except, b.vague]; })) },
     { name: '前提', rows: [['種類', '式', '説明']].concat([['期間', S.prem], ['数値', S.nprem]].reduce(function (z, k) { return z.concat(k[1].map(function (p) { return [k[0], p.式, p.説明]; })); }, [])) },
