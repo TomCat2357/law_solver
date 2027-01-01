@@ -1870,6 +1870,15 @@ test('束の一部だけが変わったときは、原文が残る行を、新�
   const T = ready(), half = MOKU + TODOKE(2, 14) + JURAN(3).replace('30', '40'); T.put(half); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14']);
   T.take(T.reply([rTodoke(14)])); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14']); T.put(OLD); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14', 'R2 第3条 公告日+29']);
 });
+test('何度も貼り直して取り込んでも、同じ箇所の行は新しいものだけを使う', function () {
+  const T = ready(), third = function (d) { return MOKU + TODOKE(2, 14) + JURAN(3).replace('30', d); };
+  T.put(third('40')); T.take(T.reply([Object.assign(rTodoke(14), { 主体: '新しい方' })])); T.put(third('50')); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14']); assert.strictEqual(T.cur().rules[0].主体, '新しい方');
+  T.put(OLD); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14', 'R2 第3条 公告日+29']); assert.strictEqual(T.cur().rules[0].主体, '申請者');
+});
+test('自動で送った依頼の回答は、印が違っても取り込む。別の種類の印を使い回した表は、箇所で見分ける', function () {
+  const T = app(); T.put(OLD); const p = T.tables()[0]; T.take(JSON.stringify({ 印: 'ちがう', 条件: [rTodoke(14)] }), p, true); assert.strictEqual(T.ends().length, 1);
+  const U = app(); U.put(OLD + jo(4, '手数料は、500円以上とする。')); const n = U.tables().filter(function (x) { return x.kind === '数値化'; })[0]; U.take(JSON.stringify({ 印: n.mk, 条件: [rTodoke(14)] })); assert.strictEqual(U.ends().length, 1);
+});
 test('確認済みの行は、原文がいまの条文にあれば残す。なければ外し、新しい下書きを止めない', function () {
   const T = ready(); T.S.rules[0].済 = true; T.put(NEW); T.take(T.reply([rTodoke(21)])); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+21']);
   const U = ready(); U.S.rules[0].済 = true; U.put(MOKU + TODOKE(2, 14) + JURAN(3).replace('30', '40')); U.take(U.reply([rTodoke(99)])); assert.deepStrictEqual(U.ends(), ['R1 第2条 受理日+14']);

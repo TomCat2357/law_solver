@@ -1350,11 +1350,16 @@ function staleRow(r, kind, docs, P, done) {
   const at = rowPlace(r, docs), L = P.filter(function (p) { return p.kind === kind && p.on[at]; });
   return !L.length || L.some(function (p) { return done[p.mk]; });      // 原文が残っている下書きは、新しい下書きが来るまで使う
 }
-/** 条件表を、いまの条文に合うものと、前の条文のもの（out）に分ける。消さないので、条文が戻れば戻る */
+/** 条件表を、いまの条文に合うものと、前の条文のもの（out）に分ける。消さないので、条文が戻れば戻る。w.done の値は取り込んだ順番で、同じ箇所の前の下書きが何回分もあるときは、いちばん新しいものだけを使う */
 function splitTable(w, docs, P) {
   const T = P.filter(function (p) { return p.at; }), out = { rows: [], prem: [], notes: [] }, dead = function (L) { return !!L && !L.some(function (k) { return T.some(function (p) { return p.mk === k; }); }); };
-  const part = function (L, to, old) { return L.filter(function (x) { if (!old(x)) return true; to.push(x); return false; }); }, rows = function (kind) { return function (r) { return staleRow(r, kind, docs, T, w.done); }; }, prem = function (p) { return dead(p.元); };
-  return { rules: part(w.rules, out.rows, rows('条件化')), nums: part(w.nums, out.rows, rows('数値化')), prem: part(w.prem, out.prem, prem), nprem: part(w.nprem, out.prem, prem), notes: part(w.notes, out.notes, function (t) { return dead(w.nfrom[t]); }), out: out };
+  const part = function (L, to, old) { return L.filter(function (x) { if (!old(x)) return true; to.push(x); return false; }); }, prem = function (p) { return dead(p.元); };
+  const rows = function (L, kind) {
+    const top = {}, past = function (r) { return r.元 && !r.済 && !r.手 && !T.some(function (p) { return p.mk === r.元; }); }, stale = function (r) { return staleRow(r, kind, docs, T, w.done); };
+    L.forEach(function (r) { if (past(r) && !stale(r)) { const at = rowPlace(r, docs); top[at] = Math.max(top[at] || 0, w.done[r.元] || 0); } });
+    return part(L, out.rows, function (r) { return stale(r) || past(r) && (w.done[r.元] || 0) < top[rowPlace(r, docs)]; });
+  };
+  return { rules: rows(w.rules, '条件化'), nums: rows(w.nums, '数値化'), prem: part(w.prem, out.prem, prem), nprem: part(w.nprem, out.prem, prem), notes: part(w.notes, out.notes, function (t) { return dead(w.nfrom[t]); }), out: out };
 }
 /** 前の条文のものを消す。条文が戻ったときに、もう一度渡せるようにする */
 function dropOut(w, out) {
@@ -2179,7 +2184,7 @@ function renamed(d, was) {
   const tb = function (x) { return x.P.filter(function (p) { return p.at; }); }, pa = tb(a), pb = tb(b), map = function (L) { return L && L.map(function (k) { return m[k] || k; }); };
   if (pa.length === pb.length) pa.forEach(function (p, i) { if (p.at.length === pb[i].at.length) m[p.mk] = pb[i].mk; });
   S.rules.concat(S.nums).forEach(function (r) { if (m[r.元]) r.元 = m[r.元]; }); S.prem.concat(S.nprem).forEach(function (p) { if (p.元) p.元 = map(p.元); }); Object.keys(S.nfrom).forEach(function (t) { S.nfrom[t] = map(S.nfrom[t]); });
-  [S.done, S.again].forEach(function (o) { Object.keys(m).forEach(function (k) { if (o[k]) { delete o[k]; o[m[k]] = 1; } }); });
+  [S.done, S.again].forEach(function (o) { Object.keys(m).forEach(function (k) { const v = o[k]; if (v) { delete o[k]; o[m[k]] = v; } }); });
   if (a.Q.length === b.Q.length) a.Q.forEach(function (q, i) { const k = b.Q[i]; if (q.kind === k.kind && q.at === k.at) [S.ans, S.human].forEach(function (o) { if (q.key in o && !(k.key in o)) o[k.key] = o[q.key]; }); });
 }
 function readNote(d) { const c = counts(d); return c[0] ? '読み取り：' + c[0] + '条・' + c[1] + '項・' + c[2] + '号、別表と様式' + c[3] + '、附則' + c[4] : '条を1つも読み取れません。「第1条　…」の番号が文字で入っているか確かめてください。'; }
@@ -2243,7 +2248,7 @@ const VIEWS = {
       const ta = h('textarea', { rows: 3, value: S.pasted[pasteKey(p)] || '', placeholder: 'Geminiの回答をここに貼る', 'aria-label': 'Geminiの回答 ' + (i + 1), oninput: function (e) { S.pasted[pasteKey(p)] = e.target.value; } });
       return h('div', { cls: 'doc' }, h('b', {}, (i + 1) + '. ' + ({ 確認票: '選択式の質問に答えてもらう', 条件化: '期間の規定を式にしてもらう', 数値化: '金額・基準値を式にしてもらう' })[p.kind]), h('span', { cls: 'sub' }, '　' + p.text.length.toLocaleString() + '字' + (waiting(p) ? '' : '　済み')),
         h('div', { cls: 'row' }, btn('渡す文をコピー', function () { return copy(p.text).then(function () { say('コピーしました。Geminiに貼り、回答を下の欄に貼ってください。'); }); }),
-          env.gemini ? btn('Geminiに送る', function () { const who = S; return call('askGemini', p.text).then(function (t) { if (S !== who) throw new Error('別の作業に切り替わったので、取り込みませんでした。'); S.pasted[pasteKey(p)] = t; ta.value = t; const m = takeStep(t, p); draw(); say(m); }); }) : null,
+          env.gemini ? btn('Geminiに送る', function () { const who = S; return call('askGemini', p.text).then(function (t) { if (S !== who) throw new Error('別の作業に切り替わったので、取り込みませんでした。'); S.pasted[pasteKey(p)] = t; ta.value = t; const m = takeStep(t, p, true); draw(); say(m); }); }) : null,
           btn('取り込む', function () { S.pasted[pasteKey(p)] = ta.value; const m = takeStep(ta.value, p); draw(); say(m); }, 'main'),
           fromFiles(function (t) { S.pasted[pasteKey(p)] = t; ta.value = t; return takeStep(t, p); })), ta, h('details', {}, h('summary', {}, '渡す文を見る'), h('blockquote', {}, p.text.slice(0, 3000) + (p.text.length > 3000 ? '…' : ''))));
     });
@@ -2372,7 +2377,7 @@ function askAgain() { A.Q.forEach(function (q) { S.again[q.key] = 1; }); A.P.for
 async function sendAll() {
   if (SENDING) throw new Error('いま送っています。終わるまでお待ちください。'); SENDING = true;
   const a = A, who = S, L = A.P.filter(waiting); let i = 0; record('AIの回答を取り込む前');
-  try { for (; i < L.length; i++) { say('Geminiに送っています… ' + (i + 1) + ' / ' + L.length); const t = await call('askGemini', L[i].text); if (A !== a) throw new Error('条文が変わりました'); take(t, L[i]); later(); } }
+  try { for (; i < L.length; i++) { say('Geminiに送っています… ' + (i + 1) + ' / ' + L.length); const t = await call('askGemini', L[i].text); if (A !== a) throw new Error('条文が変わりました'); take(t, L[i], true); later(); } }
   catch (e) { if (i && S === who) record('AIの回答を取り込んだ'); if (tab === 'AI確認') draw(); throw new Error(i + '回分を取り込み、' + (i + 1) + '回目で止まりました（' + e.message + '）。もう一度押すと、残りから続けます。'); } finally { SENDING = false; }
   if (S === who) record('AIの回答を取り込んだ'); draw(); const n = A.Q.filter(unanswered).length; say(L.length + '回分を取り込みました。' + (n ? '根拠を確かめられなかった質問が' + n + '問あります。' : '') + '条件表の下書きは、原文と見比べて確認してください。');
 }
@@ -2403,9 +2408,9 @@ function fromFiles(fn) {
   return [btn('ファイルから取り込む', function () { file.click(); }), file];
 }
 /** 1回分の取込み。前と後を段階に残す。まとめて貼る欄は、取り込めたら空にする */
-function takeStep(text, only) { record('AIの回答を取り込む前'); const m = take(text, only); if (!only) S.pasted.all = ''; record('AIの回答を取り込んだ'); return m; }
-/** 貼られた回答を取り込む。only は1つずつ渡したときの渡す文。なければ、残り全部への回答として扱う */
-function take(text, only) {
+function takeStep(text, only, sent) { record('AIの回答を取り込む前'); const m = take(text, only, sent); if (!only) S.pasted.all = ''; record('AIの回答を取り込んだ'); return m; }
+/** 貼られた回答を取り込む。only は1つずつ渡したときの渡す文。なければ、残り全部への回答として扱う。sent は、アプリが自分で送って受け取った回答（印を確かめるまでもなく、only への回答） */
+function take(text, only, sent) {
   if (!(text || '').trim()) throw new Error('回答の欄が空です。');
   need(); const o = readAnswers(text), msg = []; let n = 0, old = 0, got = 0, past = 0;
   o.ans.forEach(function (x) { const q = A.Q.filter(function (y) { return y.id === x.id; })[0]; if (!q) { old++; return; } n++; S.ans[q.key] = { answer: String(x.answer || ''), quote: String(x.quote || ''), reason: String(x.reason || ''), check: verifyAnswer(q, x) }; delete S.again[q.key]; });
@@ -2415,8 +2420,9 @@ function take(text, only) {
     const T = o.tables.filter(function (t) { return Array.isArray(t[key]); }); if (!T.length) return;
     const docs = A.res.docs, live = A.P.filter(function (p) { return p.kind === kind; }), W = live.filter(waiting), G = new Map(), flat = function (x) { return norm(x).replace(/ /g, ''); }, r = { added: 0, kept: 0, moved: 0 };
     T.forEach(function (t) {      // どの依頼への答えかを、印で決める。印がなければ（前の版の渡す文）、箇所の重なりで決める
-      const rs = t[key].filter(function (x) { return x && typeof x === 'object'; }); let p = live.filter(function (x) { return x.mk === String(t.印 || '').trim(); })[0];      // 印は、数字だけだと数で返ってくることがある
-      if (!p && (t.印 || rs.length && !rs.some(function (x) { return rowFits(x, docs); }))) { past++; return; }
+      const rs = t[key].filter(function (x) { return x && typeof x === 'object'; }); const mk = String(t.印 || '').trim(), known = A.P.some(function (x) { return x.mk === mk; });      // 印は、数字だけだと数で返ってくることがある。known は、ほかの種類の依頼の印を使い回した回答
+      let p = sent && only.kind === kind ? only : live.filter(function (x) { return x.mk === mk; })[0];
+      if (!p && (mk && !known || rs.length && !rs.some(function (x) { return rowFits(x, docs); }))) { past++; return; }
       if (!p && only && only.kind === kind) p = only;
       if (!p) {
         const w = rs.map(function (x) { return { at: rowPlace(x, docs), t: tight(x.原文).slice(0, 20) }; }), n = new Map(); W.forEach(function (p) { const at = p.at.map(flat), all = tight(p.text); n.set(p, w.filter(function (x) { return at.indexOf(x.at) >= 0; }).length * 2 + w.filter(function (x) { return x.t && all.indexOf(x.t) >= 0; }).length); });
@@ -2426,7 +2432,7 @@ function take(text, only) {
     });
     if (!G.size) return;
     G.forEach(function (L2, p) {
-      const more = !!p && !waiting(p); if (p) { S.done[p.mk] = 1; delete S.again[p.mk]; }      // 先に「済み」にして、前の条文の下書きを外す
+      const more = !!p && !waiting(p); if (p) { S.done[p.mk] = Math.max.apply(null, [0].concat(Object.keys(S.done).map(function (k) { return +S.done[k] || 0; }))) + 1; delete S.again[p.mk]; }      // 先に「済み」にして、前の条文の下書きを外す
       const x = mergeRows({ L: L, prem: prem, notes: S.notes, nfrom: S.nfrom, docs: docs, K: K, key: key, at: p ? p.at : [], mk: p ? [p.mk] : [], more: more, live: live.map(function (p) { return p.mk; }), old: function (r) { return staleRow(r, kind, docs, A.P.filter(function (p) { return p.at; }), S.done); } }, L2);
       Object.keys(r).forEach(function (k) { r[k] += x[k]; });
     });
