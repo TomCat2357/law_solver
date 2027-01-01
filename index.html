@@ -1882,9 +1882,9 @@ let S = fresh(), A = null, V = null, tab = '条文', env = { z3Parts: 0, gemini:
 /** 保存した作業の形を確かめて開く */
 function restore(j, id) {
   if (!j || typeof j !== 'object' || !Array.isArray(j.docs)) throw new Error('このファイルは、例規チェックの作業として読めません。');
-  const o = Object.assign(fresh(), j, { id: id }); ['rules', 'prem', 'nums', 'nprem', 'notes'].forEach(function (k) { if (!Array.isArray(o[k])) o[k] = []; }); ['ans', 'human', 'hmk', 'pasted', 'done'].forEach(function (k) { if (!o[k] || typeof o[k] !== 'object') o[k] = {}; }); return o;
+  const o = Object.assign(fresh(), j, { id: id }); ['rules', 'prem', 'nums', 'nprem', 'notes'].forEach(function (k) { if (!Array.isArray(o[k])) o[k] = []; }); ['ans', 'human', 'hmk', 'pasted', 'done', 'again'].forEach(function (k) { if (!o[k] || typeof o[k] !== 'object') o[k] = {}; }); return o;
 }
-function fresh() { return { v: 1, id: '', rev: '', hid: '', name: '', docs: [], rules: [], prem: [], nums: [], nprem: [], notes: [], ans: {}, human: {}, hmk: {}, pasted: {}, done: {} }; }
+function fresh() { return { v: 1, id: '', rev: '', hid: '', name: '', docs: [], rules: [], prem: [], nums: [], nprem: [], notes: [], ans: {}, human: {}, hmk: {}, pasted: {}, done: {}, again: {} }; }
 const TABS = ['条文', '指摘', 'AI確認', '条件表', '矛盾検査', '一括出力'];
 
 /** 描き直しても、キーボードの位置を失わないようにする */
@@ -1990,7 +1990,9 @@ const VIEWS = {
     const left = A.P.filter(waiting), nq = A.Q.filter(unanswered).length, nt = left.filter(function (p) { return p.at; }).length, b = left.length ? batch() : null;
     const big = h('textarea', { rows: 6, value: S.pasted.all || '', placeholder: 'Geminiの回答をここに貼る（いくつ続けて貼ってもかまいません）', 'aria-label': 'Geminiの回答（まとめて）', oninput: function (e) { S.pasted.all = e.target.value; } });
     const lot = h('select', { onchange: function (e) { LOT = +e.target.value; draw(); } }, [[0, '残り全部'], [30000, '約3万字ずつ']].map(function (x) { const o = h('option', { value: x[0] }, x[1]); if (LOT === x[0]) o.selected = true; return o; }));
-    const whole = [h('h3', {}, 'まとめて渡す'), !b ? h('p', {}, 'すべて取り込みました。下の「人が確かめるもの」を見てください。') : [
+    const redo = A.Q.some(function (q) { return S.again[q.key]; }) || A.P.some(function (p) { return S.again[p.mk]; }) ? h('div', { cls: 'row' }, btn('もう一度聞くのをやめる', function () { S.again = {}; draw(); say('取りやめました。取り込んである回答を、そのまま使います。'); }), h('span', { cls: 'sub' }, 'もう一度聞いている途中です。新しい回答を取り込むまで、いまの回答と条件表の下書きは残ります。'))
+      : A.Q.some(function (q) { return !unanswered(q); }) || left.length < A.P.length ? h('div', { cls: 'row' }, btn('もう一度、全部をAIに聞く', function () { askAgain(); draw(); say('渡す文をもう一度出しました。'); }), h('span', { cls: 'sub' }, '済んだ分も含めて、渡す文を出し直します。人の判断と、条件表で人が直した・確認した行は変わりません。')) : null;
+    const whole = [h('h3', {}, 'まとめて渡す'), redo, !b ? h('p', {}, 'すべて取り込みました。下の「人が確かめるもの」を見てください。') : [
       h('p', {}, h('b', {}, '残り：' + [nq ? '質問' + nq + '問' : '', nt ? '条件表の下書き' + nt + '件' : ''].filter(Boolean).join('、')), h('span', { cls: 'sub' }, '　今回渡すのは' + [b.qs ? '質問' + b.qs + '問' : '', b.tables ? '条件表の下書き' + b.tables + '件' : ''].filter(Boolean).join('、') + '（' + b.text.length.toLocaleString() + '字）')),
       env.gemini ? h('div', { cls: 'row' }, btn('残りを全部Geminiに送る', sendAll, 'main'), h('span', { cls: 'sub' }, left.length + '回に分けて、自動で送って取り込みます。')) : null,
       h('ol', {}, h('li', {}, '渡す文をファイルに保存し、Geminiの新しいチャットに添付して「ファイルの指示どおりに答えて」と送ります。'), h('li', {}, '回答を丸ごとコピーして下の欄に貼り、「取り込む」を押します。ファイルに保存した回答は「ファイルから取り込む」で選びます。'), h('li', {}, '途中で切れても、届いた分は取り込めます。残りがあれば、もう一度1から。渡す文は、残りの分だけになります。')),
@@ -2079,12 +2081,14 @@ const VIEWS = {
   }
 };
 let LOT = 0, SPLIT = false, REST = false, SENDING = false;      // AI確認：1回に渡す量、「1つずつ渡す」「そのほかの質問」を開いているか、自動で送っている途中か
-/** まだ使える回答がなく、人の判断もない質問 */
-const unanswered = function (q) { const a = S.ans[q.key], by = S.human[q.key] && (!S.hmk[q.key] || S.hmk[q.key] === q.mk); return !by && (!a || /^要再/.test(a.check)); };
+/** まだ使える回答がなく、人の判断もない質問。S.again は、もう一度聞くことにした質問の名前と渡す文の印 */
+const unanswered = function (q) { if (S.again[q.key]) return true; const a = S.ans[q.key], by = S.human[q.key] && (!S.hmk[q.key] || S.hmk[q.key] === q.mk); return !by && (!a || /^要再/.test(a.check)); };
 /** まだ済んでいない渡す文 */
-const waiting = function (p) { return p.at ? !S.done[p.mk] : A.Q.some(function (q) { return p.ids.indexOf(q.id) >= 0 && unanswered(q); }); };
+const waiting = function (p) { return p.at ? !S.done[p.mk] || !!S.again[p.mk] : A.Q.some(function (q) { return p.ids.indexOf(q.id) >= 0 && unanswered(q); }); };
 const batch = function () { return buildBatch(A.res.docs, A.P.filter(function (p) { return p.at && waiting(p); }), A.Q.filter(unanswered), LOT); };
 const fileName = function () { return (S.name || '結果').replace(/[\\/:*?"<>|\s]/g, '_') + '_' + stamp().replace(/\D/g, '').replace(/^(\d{8})/, '$1-'); };
+/** 済んだ分も含めて、全部をもう一度渡せるようにする。いまの回答と下書きは、新しい回答を取り込むまで残す */
+function askAgain() { A.Q.forEach(function (q) { S.again[q.key] = 1; }); A.P.forEach(function (p) { if (p.at) S.again[p.mk] = 1; }); }
 /** 残りを順に送る。途中で止まっても、取り込んだ分は残る */
 async function sendAll() {
   if (SENDING) throw new Error('いま送っています。終わるまでお待ちください。'); SENDING = true;
@@ -2123,7 +2127,7 @@ function takeStep(text, only) { record('AIの回答を取り込む前'); const m
 function take(text, only) {
   if (!(text || '').trim()) throw new Error('回答の欄が空です。');
   need(); const o = readAnswers(text), msg = []; let n = 0, old = 0;
-  o.ans.forEach(function (x) { const q = A.Q.filter(function (y) { return y.id === x.id; })[0]; if (!q) { old++; return; } n++; S.ans[q.key] = { answer: String(x.answer || ''), quote: String(x.quote || ''), reason: String(x.reason || ''), check: verifyAnswer(q, x), mk: q.mk }; });
+  o.ans.forEach(function (x) { const q = A.Q.filter(function (y) { return y.id === x.id; })[0]; if (!q) { old++; return; } n++; S.ans[q.key] = { answer: String(x.answer || ''), quote: String(x.quote || ''), reason: String(x.reason || ''), check: verifyAnswer(q, x), mk: q.mk }; delete S.again[q.key]; });
   if (n) msg.push('質問' + n + '問の回答を取り込みました。人が確かめるものは、いま' + todo().length + '件です。');
   if (old) msg.push('いまの質問に当てはまらない回答が' + old + '問ありました（条文を変える前の回答など）。');
   const rows = function (kind, key, L, K, prem, what) {
@@ -2134,7 +2138,7 @@ function take(text, only) {
       W.sort(function (a, b) { return n.get(b) - n.get(a); }); if (W.length && (n.get(W[0]) || !w.length)) P.push(W.shift()); else if (W.length) msg.push('渡した箇所のどれとも合わない下書きがありました。別の条文への回答でないか確かめてください。');
     });
     const r = mergeRows({ L: L, prem: prem, notes: S.notes, docs: A.res.docs, K: K, key: key, at: [].concat.apply([], P.map(function (p) { return p.at; })), mk: P.map(function (p) { return p.mk; }), live: A.P.filter(function (p) { return p.kind === kind; }).map(function (p) { return p.mk; }) }, T);
-    P.forEach(function (p) { S.done[p.mk] = 1; }); V = null; msg.push('条件表に' + what + 'を' + r.added + '行取り込みました。' + (r.kept ? '人が直した・確認した箇所の' + r.kept + '行は取り込まず、いまの行を残しました。' : '') + (r.moved ? '式として読めない前提' + r.moved + '件は「AIの注」に移しました。' : '') + '原文と見比べて確認してください。');
+    P.forEach(function (p) { S.done[p.mk] = 1; delete S.again[p.mk]; }); V = null; msg.push('条件表に' + what + 'を' + r.added + '行取り込みました。' + (r.kept ? '人が直した・確認した箇所の' + r.kept + '行は取り込まず、いまの行を残しました。' : '') + (r.moved ? '式として読めない前提' + r.moved + '件は「AIの注」に移しました。' : '') + '原文と見比べて確認してください。');
   };
   rows('条件化', '条件', S.rules, RK, S.prem, '期間の規定'); rows('数値化', '数値', S.nums, NK, S.nprem, '金額・基準値');
   if (o.torn) msg.push('途中で切れたか形の崩れた条件表の下書きがあり、その分は取り込んでいません。');
