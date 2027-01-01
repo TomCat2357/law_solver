@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -707,8 +707,7 @@ test('AIの回答のうち、人が確かめるものだけを選ぶ', function 
   const q = function (key, kind, options) { return { key: key, mk: 'm', kind: kind, doc: 'A', at: '第1条', ask: '問', options: options }; }, Y = ['正しい', '誤り', '判断できない'], F = ['問題あり', '問題なし', '判断できない'];
   const Q = [q('a', '引用の確認', Y), q('b', '引用の確認', Y), q('c', '引用の確認', Y), q('d', '引用の確認', Y), q('e', '指摘の確認', F), q('f', '指摘の確認', F), q('g', '引用の確認', Y), q('h', '引用の確認', Y)];
   const ans = { a: { answer: '正しい', check: 'OK' }, b: { answer: '誤り', check: 'OK' }, c: { answer: '判断できない', check: '人が確認' }, d: { answer: '正しい', check: '要再確認：根拠がない' }, e: { answer: '問題あり', check: 'OK' }, f: { answer: '問題なし', check: 'OK' }, g: { answer: '誤り', check: 'OK' } };
-  assert.deepStrictEqual(Array.from(X.aiTodo(Q, ans, { g: '正しい' }, { g: 'm' }), function (x) { return x.q.key + '：' + x.why; }), ['b：AIの回答は「誤り」', 'c：AIは判断できなかった', 'd：要再確認：根拠がない', 'e：AIの回答は「問題あり」']);
-  assert.deepStrictEqual(Array.from(X.aiTodo(Q, ans, { g: '正しい' }, { g: '古い' }), function (x) { return x.q.key; }), ['b', 'c', 'd', 'e', 'g']);      // 条文が変わった後は、前の判断を使わない
+  assert.deepStrictEqual(Array.from(X.aiTodo(Q, ans, { g: '正しい' }), function (x) { return x.q.key + '：' + x.why; }), ['b：AIの回答は「誤り」', 'c：AIは判断できなかった', 'd：要再確認：根拠がない', 'e：AIの回答は「問題あり」']);
 });
 test('期間の行を原文と突き合わせ、日数・起算・前後・区分の食い違いを知らせる', function () {
   const see = function (text, o, prem, more) { const D = run(doc('第１条　' + text)).docs, r = row(Object.assign({ 原文: text.replace(/。$/, '') }, o)); assert.strictEqual(X.verifyRule(r, D), 'OK'); return Array.from(X.misread(r, D, [r].concat(more || []), prem || [])).join(' ／ '); };
@@ -801,19 +800,6 @@ test('行をまとめて消すと、残る行のない依頼は、もう一度�
   const r = function (ID, d, mk) { return { ID: ID, 文書: d, 元: mk }; }, w = { rules: [r('R1', '条例', 'm1'), r('R2', 'A', 'm2'), r('R3', '条例', 'm2')], nums: [r('N1', '条例', 'm3'), r('N2', 'A')], done: { m1: 1, m2: 1, m3: 1, m4: 1 } };
   X.dropRows(w, [w.rules[0], w.rules[2], w.nums[0]]);
   assert.deepStrictEqual([w.rules.map(function (x) { return x.ID; }), w.nums.map(function (x) { return x.ID; })], [['R2'], ['N2']]); assert.deepStrictEqual(w.done, { m2: 1, m4: 1 });
-});
-test('済んだAI確認を、もう一度全部渡せる。取り込むまで前の回答を残し、下書きは二重にせず入れ替える', function () {
-  const cut = function (a, b) { const i = all.indexOf(a), j = all.indexOf(b, i); assert.ok(i > 0 && j > i, a); return all.slice(i, j); };      // 画面の側にある、渡す・取り込むの部分だけを動かす
-  const r = run(doc('第１条　補助する。\n第２条　第１条の届出は、受理した日から３日以内にする。')), Q = Array.from(X.buildQuestions(r.docs, r)); Q.forEach(function (q) { q.key = q.at + q.ask; });
-  const S = { ans: {}, human: {}, hmk: {}, done: {}, again: {}, rules: [], prem: [], nums: [], nprem: [], notes: [] }, A = { res: r, Q: Q, P: Array.from(X.buildPrompts(r.docs, Q, [])) };
-  Object.assign(box, { S: S, A: A, V: null, LOT: 0, need: function () {}, todo: function () { return []; }, RK: ['ID', '文書', '箇所', '区分', '条件', '開始', '終了', '覆う規定', '原文'], NK: [] });
-  const ui = vm.runInContext('(function () {' + cut('const unanswered =', 'const fileName =') + cut('function askAgain()', '/** 残りを順に') + cut('function take(', '// ─────') + 'return { unanswered, waiting, batch, askAgain, take }; })()', box);
-  const reply = function (id, end) { return JSON.stringify(Q.map(function (q) { return { id: q.id, answer: q.options[0], quote: '', reason: id }; })) + JSON.stringify({ 条件: [{ ID: id, 文書: 'A', 箇所: '第2条', 区分: '義務', 終了: end, 原文: '受理した日から3日以内にする' }] }); };
-  const first = ui.batch(); assert.ok(first.qs > 0 && first.tables > 0);
-  ui.take(reply('R1', '受理日+3')); Q.forEach(function (q) { S.human[q.key] = q.options[0]; }); assert.ok(!A.P.some(ui.waiting));
-  ui.askAgain(); assert.strictEqual(ui.batch().text, first.text); assert.strictEqual(S.ans[Q[0].key].reason, 'R1'); assert.strictEqual(S.rules.length, 1);
-  ui.take(reply('R2', '受理日+4')); assert.deepStrictEqual(S.rules.map(function (x) { return x.終了; }), ['受理日+4']); assert.strictEqual(S.ans[Q[0].key].reason, 'R2');
-  assert.ok(!A.P.some(ui.waiting)); assert.deepStrictEqual(Object.keys(S.again), []); assert.strictEqual(S.human[Q[0].key], Q[0].options[0]);
 });
 test('一括出力の始めに、検査した範囲と、人が確かめるものの数を書く', function () {
   const r = run(doc('第１条　あ。\n第２条　第９条による。'));
@@ -1826,6 +1812,120 @@ test('段階の記録は一覧に出ない。消されていたら作り直す',
   assert.strictEqual(s.files[h].name, '乙_段階の記録.txt');
   s.files[h].trashed = true;
   assert.notStrictEqual(s.g.saveSteps(h, '乙', 'z'), h);
+});
+
+console.log('条文の貼り直し');
+/** 画面の側も含めて動かす。画面の部品は作らず、計算と取込みだけを試す */
+const app = function () {
+  const c = vm.createContext({ TextDecoder, console, setTimeout, clearTimeout, document: {}, window: {} });
+  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, nonav: function () { nav = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
+  const T = c.T; T.nonav(); T.S = T.fresh(); T.S.docs = [{ id: '要綱', title: '甲市要綱', text: '', prev: '', check: true }];
+  T.put = function (t) { T.S.docs[0].text = t; T.touched(); T.analyze(); };
+  T.answer = function (k) { return JSON.stringify(T.A.Q.map(function (q) { return { id: q.id, answer: q.options[k || 0], quote: q.material.replace(/\s/g, '').slice(0, 15), reason: '理由' }; })); };
+  T.judge = function () { T.A.Q.forEach(function (q) { T.S.human[q.key] = q.options[0]; }); };
+  T.ends = function () { return Array.from(T.cur().rules, function (r) { return r.ID + ' ' + r.箇所 + ' ' + r.終了; }); };
+  T.q = function () { return Array.from(T.A.Q, function (q) { const a = T.S.ans[q.key]; return q.at + ' ' + (a ? a.answer + '/' + a.check : 'なし') + ' ' + (T.S.human[q.key] || 'なし'); }); };
+  T.tables = function () { return T.A.P.filter(function (p) { return p.at; }); };
+  T.reply = function (rows, more) { const p = T.tables()[0]; return JSON.stringify(Object.assign({ 印: p && p.mk, 条件: rows }, more)); };
+  return T;
+};
+const jo = function (n, t) { return '第' + n + '条　' + t + '\n'; }, MOKU = jo(1, 'この要綱は、必要な事項を定める。');
+const TODOKE = function (n, d) { return jo(n, '申請者は、受理日から' + d + '日以内に市長に届け出なければならない。'); }, JURAN = function (n) { return jo(n, '市長は、公告の日から起算して30日間縦覧に供しなければならない。'); };
+const rTodoke = function (d, n) { return { ID: 'R1', 文書: '要綱', 箇所: '第' + (n || 2) + '条', 主体: '申請者', 行為: '届出', 区分: '義務', 開始: '受理日', 終了: '受理日+' + d, 原文: '受理日から' + d + '日以内に市長に届け出なければならない' }; };
+const rJuran = { ID: 'R2', 文書: '要綱', 箇所: '第3条', 主体: '市長', 行為: '縦覧', 区分: '義務', 開始: '公告日', 終了: '公告日+29', 原文: '公告の日から起算して30日間縦覧に供しなければならない' };
+const OLD = MOKU + TODOKE(2, 14) + JURAN(3), NEW = MOKU + TODOKE(2, 21) + jo(3, '市長は、図書を縦覧に供するものとする。');
+const ready = function () { const T = app(); T.put(OLD); T.take(T.reply([rTodoke(14), rJuran], { 前提: [{ 式: '縦覧満了日 = 公告日+29', 説明: '30日間' }], 注: ['前の注'] }) + T.answer()); return T; };
+test('質問が同じなら、条文を貼り直しても答えと人の判断を残す', function () {
+  const T = ready(); T.judge(); const was = T.q(); assert.strictEqual(was.length, 2);
+  T.put(OLD.replace('必要な事項を定める', '必要な事項を定めるものとする')); assert.deepStrictEqual(T.q(), was); assert.ok(!T.A.Q.some(T.unanswered));
+});
+test('条番号がずれただけの質問は、答えと人の判断を引き継ぐ', function () {
+  const T = ready(); T.judge(); T.put(MOKU + jo(2, '用語は、規則の例による。') + TODOKE(3, 14) + JURAN(4)); assert.deepStrictEqual(T.q(), ['第3条 定まる/OK 定まる', '第4条 定まる/OK 定まる']);
+});
+test('質問が変わったら聞き直し、消えた・変わった質問が元に戻ったら、答えも戻す', function () {
+  const T = ready(); T.judge(); const was = T.q();
+  T.put(NEW); assert.deepStrictEqual(T.q(), ['第2条 なし なし']); assert.ok(T.unanswered(T.A.Q[0]));
+  T.take(T.answer(1)); T.A.Q.forEach(function (q) { T.S.human[q.key] = '判断できない'; }); assert.deepStrictEqual(T.q(), ['第2条 定まらない場合がある/OK 判断できない']);
+  T.put(MOKU); assert.deepStrictEqual(T.q(), []);
+  T.put(OLD); assert.deepStrictEqual(T.q(), was); T.put(NEW); assert.deepStrictEqual(T.q(), ['第2条 定まらない場合がある/OK 判断できない']);
+});
+test('AIに見せた同じ条の別の項が変わったら、聞き直す', function () {
+  const T = app(), t = function (x) { return MOKU + jo(2, '市長は、公告の日から完了の日まで図書を縦覧に供しなければならない。') + '２　' + x + '\n'; };
+  T.put(t('廃止したときは、その日に縦覧を終える。')); T.take(T.answer()); assert.ok(!T.A.Q.some(T.unanswered)); T.put(t('廃止したときの取扱いは、別に定める。')); assert.ok(T.unanswered(T.A.Q[0]));
+});
+test('前の版で保存した答えを引き継ぐ。条文が変わって外れた印も、質問が同じなら戻す', function () {
+  const T = app(); T.put(OLD); const Q = Array.from(T.A.Q), S = T.S, k = function (q) { return q.kind + '|' + q.doc + '|' + q.at + '|' + q.ask; };
+  Q.forEach(function (q) { S.ans[k(q)] = { answer: '定まる', quote: q.material.slice(0, 15), reason: '', check: '要再確認：回答の後に条文が変わりました', mk: q.mk }; S.human[k(q)] = '定まる'; S.hmk[k(q)] = q.mk; });
+  S.ans[k(Q[1])].mk = '別'; S.hmk[k(Q[1])] = '別';
+  T.put(OLD); assert.deepStrictEqual(T.q(), ['第2条 定まる/OK 定まる', '第3条 なし なし']);
+  T.put(MOKU + jo(2, '用語。') + TODOKE(3, 14)); assert.deepStrictEqual(T.q(), ['第3条 定まる/OK 定まる']);
+});
+test('前の条文の行・前提・注を、表と検査から外す。条文が戻れば戻す', function () {
+  const T = ready(); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14', 'R2 第3条 公告日+29']);
+  T.put(NEW); let c = T.cur(); assert.deepStrictEqual([c.rules.length, c.prem.length, c.notes.length, c.out.rows.length, c.out.prem.length, c.out.notes.length], [0, 0, 0, 2, 1, 1]);
+  T.take(T.reply([rTodoke(21)])); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+21']); assert.ok(!T.tables().some(T.waiting));
+  T.put(OLD); c = T.cur(); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14', 'R2 第3条 公告日+29']); assert.deepStrictEqual([c.prem.length, c.notes.length], [1, 1]); assert.ok(!T.tables().some(T.waiting));
+});
+test('束の一部だけが変わったときは、原文が残る行を、新しい下書きが来るまで使う。来たら二重にしない', function () {
+  const T = ready(), half = MOKU + TODOKE(2, 14) + JURAN(3).replace('30', '40'); T.put(half); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14']);
+  T.take(T.reply([rTodoke(14)])); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14']); T.put(OLD); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14', 'R2 第3条 公告日+29']);
+});
+test('何度も貼り直して取り込んでも、同じ箇所の行は新しいものだけを使う', function () {
+  const T = ready(), third = function (d) { return MOKU + TODOKE(2, 14) + JURAN(3).replace('30', d); };
+  T.put(third('40')); T.take(T.reply([Object.assign(rTodoke(14), { 主体: '新しい方' })])); T.put(third('50')); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14']); assert.strictEqual(T.cur().rules[0].主体, '新しい方');
+  T.put(OLD); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+14', 'R2 第3条 公告日+29']); assert.strictEqual(T.cur().rules[0].主体, '申請者');
+});
+test('自動で送った依頼の回答は、印が違っても取り込む。別の種類の印を使い回した表は、箇所で見分ける', function () {
+  const T = app(); T.put(OLD); const p = T.tables()[0]; T.take(JSON.stringify({ 印: 'ちがう', 条件: [rTodoke(14)] }), p, true); assert.strictEqual(T.ends().length, 1);
+  const U = app(); U.put(OLD + jo(4, '手数料は、500円以上とする。')); const n = U.tables().filter(function (x) { return x.kind === '数値化'; })[0]; U.take(JSON.stringify({ 印: n.mk, 条件: [rTodoke(14)] })); assert.strictEqual(U.ends().length, 1);
+});
+test('確認済みの行は、原文がいまの条文にあれば残す。なければ外し、新しい下書きを止めない', function () {
+  const T = ready(); T.S.rules[0].済 = true; T.put(NEW); T.take(T.reply([rTodoke(21)])); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+21']);
+  const U = ready(); U.S.rules[0].済 = true; U.put(MOKU + TODOKE(2, 14) + JURAN(3).replace('30', '40')); U.take(U.reply([rTodoke(99)])); assert.deepStrictEqual(U.ends(), ['R1 第2条 受理日+14']);
+});
+test('手で足した行は、書きかけの間は外さない。合っていた原文が条文から消えたら外す', function () {
+  const T = app(); T.put(OLD); T.S.rules.push(Object.assign(rTodoke(14), { 手: true, 合: true }), Object.assign(rTodoke(14), { ID: 'R9', 原文: '書きかけ', 手: true, 合: false }));
+  T.put(OLD); assert.strictEqual(T.ends().length, 2); T.put(NEW); assert.deepStrictEqual(Array.from(T.cur().rules, function (r) { return r.ID; }), ['R9']);
+});
+test('前の条文への下書きは、印があってもなくても取り込まない', function () {
+  const T = app(); T.put(OLD); const old = T.reply([rTodoke(14)]); T.put(NEW); assert.throws(function () { T.take(old); }, /前の条文/); assert.throws(function () { T.take(old, T.tables()[0]); }, /前の条文/);
+  assert.throws(function () { T.take(JSON.stringify({ 条件: [rTodoke(14)] })); }, /前の条文/); assert.strictEqual(T.S.rules.length, 0); assert.ok(T.waiting(T.tables()[0]));
+  T.take(JSON.stringify({ 条件: [rTodoke(21)] })); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+21']);      // 前の版の渡す文には印がない
+});
+test('済んだ下書きの続きを取り込んでも、先に取り込んだ行を消さない。同じ箇所は入れ替える', function () {
+  const T = app(); T.put(OLD); T.take(T.reply([rTodoke(14)])); T.take(T.reply([rJuran])); assert.strictEqual(T.ends().length, 2); T.take(T.reply([rTodoke(15)])); assert.deepStrictEqual(T.ends().sort(), ['R1 第2条 受理日+15', 'R2 第3条 公告日+29']);
+});
+test('同じ前提が2つの依頼から来たら、両方がなくなるまで使う。人が直した前提は外さない', function () {
+  const o = function (mk) { return { L: [], prem: P, notes: [], nfrom: {}, docs: run(doc('第１条　あ。')).docs, K: ['ID', '文書', '箇所', '原文'], key: '条件', at: [], mk: [mk] }; }, P = [], t = [{ 条件: [], 前提: [{ 式: 'A = B+1' }] }];
+  X.mergeRows(o('m1'), t); X.mergeRows(o('m2'), t); assert.deepStrictEqual(plain(P).map(function (p) { return p.元; }), [['m1', 'm2']]);
+  const w = { rules: [], nums: [], prem: P.concat([{ 式: 'C = D', 手: true }]), nprem: [], notes: [], nfrom: {}, done: {} }, n = function (mk) { return X.splitTable(w, [], mk.map(function (k) { return { mk: k, at: [], on: {} }; })).prem.length; }; assert.deepStrictEqual([n(['m2']), n(['m3'])], [2, 1]);
+});
+test('済んだAI確認を、もう一度全部渡せる。取り込むまで前の回答を残し、下書きは二重にせず入れ替える', function () {
+  const T = ready(), S = T.S, k = T.A.Q[0].key; T.judge(); T.askAgain(); assert.ok(T.A.P.every(T.waiting)); assert.strictEqual(S.ans[k].answer, '定まる'); assert.strictEqual(T.ends().length, 2);
+  T.take(T.reply([rTodoke(15)], { 前提: [{ 式: '縦覧満了日 = 公告日+30' }] }) + T.answer(1)); assert.deepStrictEqual(T.ends(), ['R1 第2条 受理日+15']); assert.deepStrictEqual(Array.from(T.cur().prem, function (p) { return p.式; }), ['縦覧満了日 = 公告日+30']); assert.strictEqual(T.cur().notes.length, 0);
+  assert.strictEqual(S.ans[k].answer, '定まらない場合がある'); assert.strictEqual(S.human[k], '定まる'); assert.ok(!T.A.P.some(T.waiting)); assert.deepStrictEqual(Object.keys(S.again), []);
+});
+test('旧版として選ばれている文書の略称を変えても、答えと条件表を失わない', function () {
+  const T = app(); T.S.docs.push({ id: '旧', title: '', text: MOKU + TODOKE(2, 10), prev: '', check: false }); T.S.docs[0].prev = '旧'; T.put(OLD); T.take(T.reply([rTodoke(14), rJuran]) + T.answer()); const was = T.q();
+  T.S.docs[1].id = '旧要綱'; T.renamed(T.S.docs[1], '旧'); T.analyze(); assert.strictEqual(T.S.docs[0].prev, '旧要綱'); assert.deepStrictEqual(T.q(), was); assert.strictEqual(T.ends().length, 2); assert.ok(!T.tables().some(T.waiting));
+});
+test('保存して開き直しても、残した答えと、外した行・前提・注の区別が変わらない', function () {
+  const T = ready(); T.judge(); const was = T.q(); T.put(NEW); T.S = T.restore(JSON.parse(JSON.stringify(T.S)), 'x'); T.touched(); T.analyze();
+  const x = T.cur().out; assert.deepStrictEqual([x.rows.length, x.prem.length, x.notes.length], [2, 1, 1]); T.put(OLD); assert.deepStrictEqual(T.q(), was); assert.strictEqual(T.cur().out.rows.length, 0);
+});
+test('略称を変えても、答えと条件表を失わない', function () {
+  const T = ready(); T.judge(); const was = T.q(), ends = T.ends(); T.S.docs[0].id = '新要綱'; T.renamed(T.S.docs[0], '要綱'); T.analyze();
+  assert.deepStrictEqual(T.q(), was); assert.deepStrictEqual(T.ends(), ends); assert.strictEqual(T.cur().prem.length, 1); assert.ok(!T.tables().some(T.waiting));
+});
+test('すべて消すと、条文だけが残り、条文を変えても戻しても、消した答えは出ない', function () {
+  const T = ready(); T.judge(); T.put(NEW); T.clearWork(T.S); T.put(OLD); assert.deepStrictEqual(T.q(), ['第2条 なし なし', '第3条 なし なし']); assert.strictEqual(T.ends().length, 0); assert.ok(T.waiting(T.tables()[0])); assert.strictEqual(T.S.docs.length, 1);
+  const k = T.fresh(); Object.keys(k).forEach(function (x) { if (['docs', 'pasted'].indexOf(x) < 0) assert.deepStrictEqual(plain(T.S[x]), plain(k[x]), x); });
+});
+test('外したものだけを消すと、条文が戻ったときに、もう一度渡せる', function () {
+  const T = ready(); T.put(NEW); T.dropOut(T.S, T.cur().out); assert.deepStrictEqual([T.S.rules.length, T.S.prem.length, T.S.notes.length], [0, 0, 0]); T.put(OLD); assert.ok(T.waiting(T.tables()[0]));
+});
+test('貼り直した後に、残した数と外した数を知らせる。略称がないときは、そのことを知らせる', function () {
+  const T = ready(); T.S.docs[0].text = NEW; T.touched(); const m = T.reread(); assert.match(m, /質問1問（0問は前の答えのまま、1問は/); assert.match(m, /2行は前の条文/); T.S.docs[0].id = ''; T.touched(); assert.match(T.reread(), /略称/);
 });
 
 (async function () {
