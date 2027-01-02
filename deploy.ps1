@@ -4,10 +4,11 @@
 #   dist/           … 送るファイル一式（毎回作り直す。git 管理外）
 #   .clasp-backup/  … 反映する直前に Apps Script にあった内容（1回分。git 管理外）
 # 公開の設定（appsscript.json）は Apps Script 側のものを毎回取り寄せて使うので、-ExecuteAs / -Access を付けない限り変わりません。
+# -Fast のときだけは取り寄せず、前回送ったときの設定（dist/last-push.txt）を使います。
 #
 # Usage: .\deploy.ps1 [-Stage <push|deploy>] [-ScriptId <ID または URL>] [-WebAppUrl <URL>]
 #                      [-ExecuteAs <deploying|accessing>] [-Access <domain|anyone|anonymous|myself>]
-#                      [-Copy <code|index>] [-Open] [-ForcePush] [-WhatIf] [-h]
+#                      [-Copy <code|index>] [-Open] [-Fast] [-ForcePush] [-WhatIf] [-h]
 
 [CmdletBinding(PositionalBinding=$false)]
 param(
@@ -22,6 +23,7 @@ param(
     [Parameter()][ValidateSet("code", "index")]
     [string]$Copy,
     [Parameter()][switch]$Open,
+    [Parameter()][switch]$Fast,
     [Parameter()][switch]$ForcePush,
     [Parameter()][switch]$WhatIf,
     [Parameter()][Alias("h")][switch]$Help
@@ -67,12 +69,16 @@ Options:
                                 （domain=DOMAIN / anyone=ANYONE / anonymous=ANYONE_ANONYMOUS / myself=MYSELF）。
   -Copy <code|index>            ファイルの内容をクリップボードへコピーして終わります（手で貼り付けるとき用。clasp は使いません）。
   -Open                         終わった後に、Apps Script のエディターをブラウザーで開きます。
+  -Fast                         Apps Script のいまの内容の確認（2/4）を省いて、早く終わらせます。公開の設定は、前回送ったときのものを使います。
+                                ※ Apps Script の画面で変えた設定は前回のものに戻り、画面で足したファイルは知らせずに消えます。控えも作りません。
+                                前回の記録がないとき、送り先や Web アプリを変えたときは、いつもどおり確認します。
   -ForcePush                    Apps Script にだけあるファイルが見つかっても止まらずに送ります（そのファイルは Apps Script から消えます）。
   -WhatIf                       実行内容を表示するだけで、ファイルの変更や外部コマンドの実行は行いません。
   -h, -Help                     このヘルプを表示します。
 
 例:
   .\deploy.ps1                          テスト → 送信 → Web アプリの更新
+  .\deploy.ps1 -Fast                    確認を省いて反映する（Apps Script の画面で何も変えていないとき）
   .\deploy.ps1 -Stage push -Open        送るだけにして、エディターを開く
   .\deploy.ps1 -Copy index              index.html の中身をクリップボードへ
   .\deploy.ps1 -WhatIf                  ドライラン
@@ -122,6 +128,15 @@ function Write-ClaspSettings {
     Write-Text (Join-Path $Dir ".clasp.json") ([ordered]@{ scriptId = $Id; rootDir = "."; fileExtension = "gs"; scriptExtensions = @(".gs") } | ConvertTo-Json)
 }
 
+# 送るファイルを dist にそろえる
+function Reset-Dist {
+    param([string]$Manifest)
+    if (-not (Test-Path -LiteralPath $DistDir)) { New-Item -ItemType Directory -Path $DistDir | Out-Null }
+    Get-ChildItem -LiteralPath $DistDir -File | Where-Object { $_.Extension -in @(".gs", ".js", ".html", ".json") } | Remove-Item -Force
+    foreach ($f in $SourceFiles) { Copy-Item -LiteralPath (Join-Path $RepoRoot $f) -Destination (Join-Path $DistDir $f) }
+    Write-Text (Join-Path $DistDir "appsscript.json") $Manifest
+}
+
 # 送り先を覚える（次からは引数なしで動く）
 function Save-Target {
     $target = [ordered]@{ scriptId = $TargetScriptId }
@@ -160,6 +175,19 @@ if ($WebAppUrl -ne "") {
     $TargetDeploymentId = $SavedDeploymentId   # 送り先を変えたときは、前の送り先の Web アプリを引き継がない
 }
 
+# ---- -Fast で確認を省けるか（前回と同じ送り先・同じ Web アプリに、前回の設定で送れるときだけ）----
+$LastPushPath = Join-Path $DistDir "last-push.txt"   # 最後に送れたときの送り先と公開の設定。送信（.claspignore）には含まれない
+$LastManifest = ""; $SkipCheck = $false; $FastNote = ""
+if ($Fast) {
+    try {
+        $last = [System.IO.File]::ReadAllText($LastPushPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ([string]$last.scriptId -eq $TargetScriptId -and ([string]$last.manifest | ConvertFrom-Json).webapp) { $LastManifest = [string]$last.manifest }
+    } catch { $LastManifest = "" }
+    if ($LastManifest -eq "") { $FastNote = "この送り先に前回送った記録がない" }
+    elseif ($Stage -eq "deploy" -and ($TargetDeploymentId -eq "" -or $TargetDeploymentId -ne $SavedDeploymentId)) { $FastNote = "更新する Web アプリが前回と同じか分からない" }
+    else { $SkipCheck = $true }
+}
+
 # ---- -WhatIf ----
 if ($WhatIf) {
     Write-Host "[WhatIf] ドライラン（ファイルの変更・外部コマンドの実行は一切行いません）" -ForegroundColor Yellow
@@ -167,9 +195,10 @@ if ($WhatIf) {
     Write-Host "実行予定（-Stage $Stage）:" -ForegroundColor Cyan
     $steps = @("node test/test.js を実行（失敗したら中止）")
     $steps += "送り先: $(if ($TargetScriptId) { $TargetScriptId } else { '未設定（-ScriptId で指定してください）' })"
-    $steps += "clasp pull で、いまの Apps Script の内容を .clasp-backup/ に保存（リポジトリにないファイルがあれば$(if ($ForcePush) { '知らせて続行' } else { '中止' })）"
+    if ($SkipCheck) { $steps += "-Fast: Apps Script のいまの内容の確認と控えを省く" }
+    else { $steps += "$(if ($FastNote) { "（${FastNote}ため、-Fast でも確認します）" })clasp pull で、いまの Apps Script の内容を .clasp-backup/ に保存（リポジトリにないファイルがあれば$(if ($ForcePush) { '知らせて続行' } else { '中止' })）" }
     $change = @(); if ($ManifestExecuteAs) { $change += "executeAs=$ManifestExecuteAs" }; if ($ManifestAccess) { $change += "access=$ManifestAccess" }
-    $steps += "公開の設定: $(if ($change.Count) { ($change -join ' / ') + ' に変更' } else { 'Apps Script 側のまま' })"
+    $steps += "公開の設定: $(if ($change.Count) { ($change -join ' / ') + ' に変更' } elseif ($SkipCheck) { '前回送ったときのまま' } else { 'Apps Script 側のまま' })"
     $steps += "dist/ から clasp push --force"
     if ($Stage -eq "deploy") { $steps += "clasp deploy で Web アプリを更新: $(if ($TargetDeploymentId) { $TargetDeploymentId } else { 'デプロイの一覧から探す（なければ新しく作る）' })" }
     if ($Open) { $steps += "Apps Script のエディターを開く" }
@@ -203,52 +232,56 @@ if ($testExit -ne 0) { Stop-Deploy "テストに失敗したため、中止し�
 Write-Host "[OK] $(($testOutput.Trim() -split "`n")[-1].Trim())" -ForegroundColor Green
 
 # ---- いまの Apps Script の内容を取り寄せる ----
-Write-Host "[2/4] Apps Script のいまの内容を確認中..." -ForegroundColor Yellow
-$PullDir = Join-Path ([System.IO.Path]::GetTempPath()) ("reiki-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $PullDir | Out-Null
-try {
-    Write-ClaspSettings $PullDir $TargetScriptId
-    $pull = Invoke-Clasp $PullDir @("pull")
-    if (-not $pull.Ok) { Stop-Deploy "Apps Script の内容を取り寄せられませんでした（何も送っていません）。ログイン（clasp login）、送り先、Apps Script API の設定（https://script.google.com/home/usersettings）を確かめてください。" $pull.Text }
-    Remove-Item -LiteralPath (Join-Path $PullDir ".clasp.json") -Force
-    $remoteManifest = Join-Path $PullDir "appsscript.json"
-    if (-not (Test-Path -LiteralPath $remoteManifest)) { Stop-Deploy "Apps Script の設定（appsscript.json）を取り寄せられませんでした（何も送っていません）。" $pull.Text }
-
-    Push-Location -LiteralPath $PullDir
-    $remoteNames = @(Get-ChildItem -Recurse -File | Resolve-Path -Relative | ForEach-Object { $_.Substring(2).Replace("\", "/") })
-    Pop-Location
-    $others = @($remoteNames | Where-Object { $KnownFiles -notcontains ($_ -replace '\.js$', '.gs') })
-    if ($others.Count -gt 0) {
-        if (-not $ForcePush) { Stop-Deploy "Apps Script に、このリポジトリにないファイルがあります: $($others -join '、')`n     送ると消えるため、中止しました。要らないファイルなら -ForcePush を付けて再実行してください。" }
-        Write-Host "[警告] Apps Script から消えるファイル: $($others -join '、')（.clasp-backup に残しますが、次の反映で置き換わります）" -ForegroundColor Yellow
-    }
-
-    # ---- 更新する Web アプリを決める（送る前に確かめる）----
-    if ($Stage -eq "deploy") {
+if ($SkipCheck) {
+    Write-Host "[2/4] Apps Script のいまの内容の確認を省きます（-Fast）。公開の設定は前回送ったときのものを使い、控えは作りません" -ForegroundColor Yellow
+    Reset-Dist $LastManifest
+} else {
+    if ($FastNote) { Write-Host "[注意] ${FastNote}ため、-Fast でも確認します" -ForegroundColor Yellow }
+    Write-Host "[2/4] Apps Script のいまの内容を確認中..." -ForegroundColor Yellow
+    $PullDir = Join-Path ([System.IO.Path]::GetTempPath()) ("reiki-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $PullDir | Out-Null
+    try {
         Write-ClaspSettings $PullDir $TargetScriptId
-        $list = Invoke-Clasp $PullDir @("deployments")
+        $pull = Invoke-Clasp $PullDir @("pull")
+        if (-not $pull.Ok) { Stop-Deploy "Apps Script の内容を取り寄せられませんでした（何も送っていません）。ログイン（clasp login）、送り先、Apps Script API の設定（https://script.google.com/home/usersettings）を確かめてください。" $pull.Text }
         Remove-Item -LiteralPath (Join-Path $PullDir ".clasp.json") -Force
-        if (-not $list.Ok) { Stop-Deploy "デプロイの一覧を取り寄せられませんでした（何も送っていません）。" $list.Text }
-        $ids = @([regex]::Matches($list.Text, '(?m)^- ([\w-]+) @\d+') | ForEach-Object { $_.Groups[1].Value })
-        if ($TargetDeploymentId -ne "") {
-            if ($ids -notcontains $TargetDeploymentId) { Stop-Deploy "更新する Web アプリが、このプロジェクトのデプロイにありません（何も送っていません）。-WebAppUrl で、いまの URL を指定してください。" $list.Text }
-        } elseif ($ids.Count -eq 1) {
-            $TargetDeploymentId = $ids[0]
-        } elseif ($ids.Count -gt 1) {
-            Save-Target   # 次は -WebAppUrl だけで済むように、送り先を覚えておく
-            Stop-Deploy "デプロイが $($ids.Count) 個あります（何も送っていません）。更新する Web アプリの URL を、最初の1回だけ指定してください。`n     .\deploy.ps1 -WebAppUrl `"https://script.google.com/macros/s/…/exec`"" $list.Text
-        }
-    }
+        $remoteManifest = Join-Path $PullDir "appsscript.json"
+        if (-not (Test-Path -LiteralPath $remoteManifest)) { Stop-Deploy "Apps Script の設定（appsscript.json）を取り寄せられませんでした（何も送っていません）。" $pull.Text }
 
-    # ---- 控えを残し、送るファイルをそろえる ----
-    if (Test-Path -LiteralPath $BackupDir) { Remove-Item -LiteralPath $BackupDir -Recurse -Force }
-    Copy-Item -LiteralPath $PullDir -Destination $BackupDir -Recurse
-    if (-not (Test-Path -LiteralPath $DistDir)) { New-Item -ItemType Directory -Path $DistDir | Out-Null }
-    Get-ChildItem -LiteralPath $DistDir -File | Where-Object { $_.Extension -in @(".gs", ".js", ".html", ".json") } | Remove-Item -Force
-    foreach ($f in $SourceFiles) { Copy-Item -LiteralPath (Join-Path $RepoRoot $f) -Destination (Join-Path $DistDir $f) }
-    Copy-Item -LiteralPath $remoteManifest -Destination (Join-Path $DistDir "appsscript.json")
-} finally {
-    Remove-Item -LiteralPath $PullDir -Recurse -Force -ErrorAction SilentlyContinue
+        Push-Location -LiteralPath $PullDir
+        $remoteNames = @(Get-ChildItem -Recurse -File | Resolve-Path -Relative | ForEach-Object { $_.Substring(2).Replace("\", "/") })
+        Pop-Location
+        $others = @($remoteNames | Where-Object { $KnownFiles -notcontains ($_ -replace '\.js$', '.gs') })
+        if ($others.Count -gt 0) {
+            if (-not $ForcePush) { Stop-Deploy "Apps Script に、このリポジトリにないファイルがあります: $($others -join '、')`n     送ると消えるため、中止しました。要らないファイルなら -ForcePush を付けて再実行してください。" }
+            Write-Host "[警告] Apps Script から消えるファイル: $($others -join '、')（.clasp-backup に残しますが、次の反映で置き換わります）" -ForegroundColor Yellow
+        }
+
+        # ---- 更新する Web アプリを決める（送る前に確かめる）----
+        if ($Stage -eq "deploy") {
+            Write-ClaspSettings $PullDir $TargetScriptId
+            $list = Invoke-Clasp $PullDir @("deployments")
+            Remove-Item -LiteralPath (Join-Path $PullDir ".clasp.json") -Force
+            if (-not $list.Ok) { Stop-Deploy "デプロイの一覧を取り寄せられませんでした（何も送っていません）。" $list.Text }
+            $ids = @([regex]::Matches($list.Text, '(?m)^- ([\w-]+) @\d+') | ForEach-Object { $_.Groups[1].Value })
+            if ($TargetDeploymentId -ne "") {
+                if ($ids -notcontains $TargetDeploymentId) { Stop-Deploy "更新する Web アプリが、このプロジェクトのデプロイにありません（何も送っていません）。-WebAppUrl で、いまの URL を指定してください。" $list.Text }
+            } elseif ($ids.Count -eq 1) {
+                $TargetDeploymentId = $ids[0]
+            } elseif ($ids.Count -gt 1) {
+                Save-Target   # 次は -WebAppUrl だけで済むように、送り先を覚えておく
+                Stop-Deploy "デプロイが $($ids.Count) 個あります（何も送っていません）。更新する Web アプリの URL を、最初の1回だけ指定してください。`n     .\deploy.ps1 -WebAppUrl `"https://script.google.com/macros/s/…/exec`"" $list.Text
+            }
+        }
+
+        # ---- 控えを残し、送るファイルをそろえる ----
+        if (Test-Path -LiteralPath $BackupDir) { Remove-Item -LiteralPath $BackupDir -Recurse -Force }
+        Copy-Item -LiteralPath $PullDir -Destination $BackupDir -Recurse
+        Reset-Dist ([System.IO.File]::ReadAllText($remoteManifest, [System.Text.Encoding]::UTF8))
+        if (Test-Path -LiteralPath $LastPushPath) { Remove-Item -LiteralPath $LastPushPath -Force }   # 送れたら書き直す
+    } finally {
+        Remove-Item -LiteralPath $PullDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $DistManifest = Join-Path $DistDir "appsscript.json"
@@ -273,6 +306,7 @@ $push = Invoke-Clasp $DistDir @("push", "--force")
 Write-Host $push.Text
 if (-not $push.Ok -or $push.Text -match "Skipping push") { Stop-Deploy "送信に失敗しました。Web アプリは前の版のままです" }
 Save-Target
+Write-Text $LastPushPath ([ordered]@{ scriptId = $TargetScriptId; manifest = [System.IO.File]::ReadAllText($DistManifest, [System.Text.Encoding]::UTF8) } | ConvertTo-Json)   # -Fast で使う
 $EditorUrl = "https://script.google.com/home/projects/$TargetScriptId/edit"
 Write-Host "[OK] 送信が完了しました" -ForegroundColor Green
 
@@ -298,5 +332,5 @@ if ($Stage -eq "deploy") {
 }
 if ($Open) { Start-Process $EditorUrl }
 $elapsed = [math]::Round(((Get-Date) - $DeployStartTime).TotalSeconds, 1)
-Write-Host "[OK] Stage=$Stage 完了。反映する前の内容は .clasp-backup にあります  [$elapsed 秒]" -ForegroundColor Green
+Write-Host "[OK] Stage=$Stage 完了。$(if ($SkipCheck) { '-Fast のため、反映する前の内容は残していません' } else { '反映する前の内容は .clasp-backup にあります' })  [$elapsed 秒]" -ForegroundColor Green
 exit 0
