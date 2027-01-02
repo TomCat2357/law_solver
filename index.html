@@ -2012,6 +2012,17 @@ function wordParts(s, at) {
   norm(s).replace(/\n/g, ' ').split(/(?<=。)|(?<=、)(?=[^、。「」]{0,12}?\d+条)/).forEach(function (t) { cur += t; if (/。$/.test(t) || /」/.test(cur)) { out.push(cur); cur = ''; } }); if (cur.trim()) out.push(cur);
   return out.map(function (t) { const m = t.match(/(\d+)条((?:の\d+)*)/); if (m) now = '第' + m[1] + '条' + m[2]; return { at: now, text: t.trim().replace(/、$/, '') }; }).filter(function (x) { return x.text; });
 }
+/** 2か所以上で定義した語の、それぞれの定義の文。[{ at, text }]。そうでない指摘は null */
+function twice(d, f) {
+  if (!d || f.kind !== '定義' || !/か所で定義/.test(f.reason)) return null;
+  const L = d.defs.filter(function (y) { return '「' + y.term + '」' === f.target && !y.local && !/附則|別表/.test(y.at); });
+  return L.length < 2 ? null : L.map(function (y) {
+    if (y.how === '定義') return { at: y.at, text: y.term + '　' + y.before };
+    let n = 0; const S = paraText(d.units[y.ui].para).split(/(?<=。)(?!）)/), t = S.filter(function (x) { n += x.length; return n > y.pos; })[0], k = t.indexOf(f.target); return { at: y.at, text: (k > 120 ? '…' : '') + t.slice(Math.max(0, k - 120), k + 120) + (t.length > k + 120 ? '…' : '') };
+  });
+}
+/** 条の枠を、文書と条の順に並べる */
+function inOrder(G, ids) { return G.slice().sort(function (a, b) { return ids.indexOf(a.doc) - ids.indexOf(b.doc) || a.no - b.no; }); }
 /** 一覧。key は、判断とメモを結びつける名前。part は、1問から分けたもの。rows は矛盾検査の結果（まだなら null） */
 function gather(docs, findings, Q, ans, human, rows) {
   const out = [], names = {}, used = {}, asked = {}, why = {}, byId = {}, spots = {}; docs.forEach(function (d) { byId[d.id] = d; });
@@ -2020,10 +2031,13 @@ function gather(docs, findings, Q, ans, human, rows) {
     const all = d.units.concat(d.mid || []), us = u.art ? all.filter(function (x) { return x.art === u.art; }) : [u]; return spots[k] = { art: us[0].at, cap: u.art && u.art.caption || '', no: all.indexOf(us[0]), us: us.map(function (x) { return { doc: id, u: x }; }), mk: mark(paraText(u.para)) };
   };
   const put = function (x) { const n = names[x.key] = (names[x.key] || 0) + 1; if (n > 1) x.key += '#' + n; out.push(Object.assign({ quote: '', note: '', hint: '', q: null }, place(x.doc, x.at), x)); };
+  /** その項目とは別の条にあるもの。知らせを出す条を、重ねずに返す */
+  const elsewhere = function (me, L) { return L.map(function (x) { return Object.assign({ doc: x[0] }, place(x[0], x[1])); }).filter(function (p, i, M) { return (p.doc !== me.doc || p.art !== me.art) && !M.slice(0, i).some(function (o) { return o.doc === p.doc && o.art === p.art; }); }); };
   Q.forEach(function (q) { if (q.kind === '指摘の確認') asked[[q.doc, q.at, q.ask].join('|')] = q; }); aiTodo(Q, ans, {}).forEach(function (w) { why[w.q.key] = w; });
   findings.forEach(function (f) {
     const q = asked[[f.doc, f.at, findAsk(f)].join('|')], a = q && ans[q.key], base = ['指摘', f.doc, f.kind, f.target].join('|'); if (q) used[q.key] = 1;
     put({ key: base + '|' + f.at, base: base, k: '指摘', doc: f.doc, at: f.at, lv: f.level, src: f.kind, head: f.target + '　' + f.reason, hint: f.hint || '', note: a ? 'AIの答え：' + a.answer + (a.reason ? '（' + a.reason + '）' : '') + (/^要再/.test(a.check) ? '　' + a.check : '') : '', quote: a ? a.quote : '', q: q || null, word: f.target.replace(/[「」]/g, '') });
+    const me = out[out.length - 1]; me.pair = twice(byId[f.doc], f); if (me.pair) me.also = elsewhere(me, me.pair.filter(function (p) { return !findings.some(function (g) { return g !== f && g.doc === f.doc && g.at === p.at && g.target === f.target && /か所で定義/.test(g.reason); }); }).map(function (p) { return [f.doc, p.at]; }));
   });
   Q.forEach(function (q) {
     const w = why[q.key], a = ans[q.key] || {}, hv = human[q.key]; if (used[q.key] || !w && (!hv || hv === goodOf(q))) return;
@@ -2034,7 +2048,7 @@ function gather(docs, findings, Q, ans, human, rows) {
   (rows || []).filter(function (r) { return r.level !== '表の直し'; }).forEach(function (r) {
     const R = (r.rules || []).map(function (x) { return x.r; }), ids = R.map(function (x) { return x.ID; }).filter(Boolean).sort(function (a, b) { return b.length - a.length; }), plainMsg = ids.reduce(function (t, id) { return t.split(id).join('◇'); }, r.msg), act = uniq(R.map(function (x) { return x.行為 || x.項目 || ''; }).filter(Boolean)).join('、');
     const first = R[0] || {}, doc = byId[first.文書] ? first.文書 : docs[0].id; put({ key: ['矛盾', r.kind].concat(R.map(function (x) { return x.原文; }), [plainMsg]).join('|'), k: '矛盾', doc: doc, at: first.箇所 || '全体', lv: r.level === '誤り' ? '誤り' : '矛盾のおそれ', src: r.kind, head: (act ? act + '：' : '') + r.msg, r: r, ids: ids });
-    const me = out[out.length - 1]; me.also = R.slice(1).filter(function (x) { return byId[x.文書]; }).map(function (x) { return Object.assign({ doc: x.文書 }, place(x.文書, x.箇所)); }).filter(function (p, i, L) { return (p.doc !== me.doc || p.art !== me.art) && !L.slice(0, i).some(function (o) { return o.doc === p.doc && o.art === p.art; }); });
+    const me = out[out.length - 1]; me.also = elsewhere(me, R.slice(1).filter(function (x) { return byId[x.文書]; }).map(function (x) { return [x.文書, x.箇所]; }));
   });
   const di = function (x) { return docs.indexOf(byId[x.doc]); }; return out.map(function (x, i) { return [x, i]; }).sort(function (a, b) { const x = a[0], y = b[0]; return di(x) - di(y) || x.no - y.no || LEVELS.indexOf(x.lv) - LEVELS.indexOf(y.lv) || a[1] - b[1]; }).map(function (x) { return x[0]; });
 }
@@ -2064,7 +2078,7 @@ function goneIn(w, L, Q, open, tested) {
 /** 一覧を、探す言葉（空白で区切ると、どれも含むもの）と、文書・種類・判断で絞る */
 function siftIn(L, o, verdict, memo) {
   const W = norm(o.t).split(/\s+/).filter(Boolean); return L.filter(function (x) {
-    const v = verdict(x), t = norm([x.doc, x.art, x.at, x.cap, x.lv, x.src, x.head, x.quote, x.hint, x.note, x.ask, memo(x)].join(' ')); return (!o.doc || x.doc === o.doc) && (!o.lv || x.lv === o.lv) && (!o.v || (o.v === 'まだ決めていない' ? !v : v === o.v)) && W.every(function (y) { return t.indexOf(y) >= 0; });
+    const v = verdict(x), t = norm([x.doc, x.art, x.at, x.cap, x.lv, x.src, x.head, x.quote, x.hint, x.note, x.ask, memo(x)].concat((x.pair || []).map(function (p) { return p.text; })).join(' ')); return (!o.doc || x.doc === o.doc) && (!o.lv || x.lv === o.lv) && (!o.v || (o.v === 'まだ決めていない' ? !v : v === o.v)) && W.every(function (y) { return t.indexOf(y) >= 0; });
   });
 }
 
@@ -2263,7 +2277,7 @@ async function writeWork(who, m, store, force) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2027-01-01j';
+const VERSION = '2027-01-02a';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
@@ -2543,22 +2557,23 @@ const VIEWS = {
     const card = function (x) {
       const now = verdictOf(x), B = {}, paint = function () { const v = verdictOf(x); VERDICTS.forEach(function (k) { B[k].setAttribute('aria-pressed', v === k ? 'true' : 'false'); }); it.className = 'mt-it' + (v ? ' done' : ''); };
       VERDICTS.forEach(function (k) { B[k] = h('button', { type: 'button', 'aria-label': x.art + '：' + k, onclick: function () { decide(x, verdictOf(x) === k ? '' : k); just[x.key] = 1; refresh(); paints.forEach(function (f) { f(); }); tell(); } }, k); });
-      const bar = h('div', { cls: 'mt-v', role: 'group', 'aria-label': '判断' }, VERDICTS.map(function (k) { return B[k]; })), big = /^(誤り|矛盾のおそれ)$/.test(x.lv) && !now;
+      const bar = h('div', { cls: 'mt-v', role: 'group', 'aria-label': '判断' }, VERDICTS.map(function (k) { return B[k]; })), big = (x.pair || /^(誤り|矛盾のおそれ)$/.test(x.lv)) && !now;
       const it = h('div', { cls: 'mt-it' }, h('div', {}, h('span', { cls: 'tag ' + (x.lv === '誤り' || x.lv === '矛盾のおそれ' ? 'red' : x.lv === '要確認' ? 'amb' : x.lv === '字句' ? '' : 'blu') }, x.lv), h('span', { cls: 'sub' }, x.src)),
-        h('details', { open: big ? '' : null }, h('summary', {}, x.at !== x.art ? x.at.replace(x.art, '') + '　' : '', named(x.head, x.ids)), x.ask ? h('div', { cls: 'sub' }, named(x.ask)) : null, x.hint ? h('div', { cls: 'hint' }, '候補：', named(x.hint)) : null, x.note ? h('div', { cls: 'sub' }, x.note) : null, x.quote ? h('blockquote', { cls: 'law' }, x.quote) : null, x.r ? faultBody(x.r, x.ids) : null,
+        h('details', { open: big ? '' : null }, h('summary', {}, x.at !== x.art ? x.at.replace(x.art, '') + '　' : '', named(x.head, x.ids)), x.pair ? x.pair.map(function (p) { const k = p.text.indexOf('「' + x.word + '」') + 1 || p.text.indexOf(x.word); return [h('div', { cls: 'sub' }, p.at), h('blockquote', { cls: 'law' }, p.text.slice(0, k), h('mark', {}, x.word), p.text.slice(k + x.word.length))]; }) : null, x.ask ? h('div', { cls: 'sub' }, named(x.ask)) : null, x.hint ? h('div', { cls: 'hint' }, '候補：', named(x.hint)) : null, x.note ? h('div', { cls: 'sub' }, x.note) : null, x.quote ? h('blockquote', { cls: 'law' }, x.quote) : null, x.r ? faultBody(x.r, x.ids) : null,
           x.k === '矛盾' ? null : lawBox('関係する条文を見る', function () { return x.k === '指摘' ? unitsFor(A.res.docs, A.res, x) : x.q.units; }, x.word || x.quote),
           h('label', { cls: 'f' }, 'メモ（直し方など）', h('input', { value: memoOf(x), oninput: function (e) { memo(x, e.target.value); } }))), bar);
       paints.push(paint); paint(); return it;
     };
     let paints = [];
     const show = function () {
-      paints = []; Object.keys(just).forEach(function (k) { delete just[k]; }); const groups = [], at = {}, put = function (doc, art, cap, us, e) { const k = doc + '|' + art; if (!at[k]) groups.push(at[k] = { doc: doc, art: art, cap: cap, us: us, n: 0, L: [] }); at[k].L.push(e); return at[k]; };
+      paints = []; Object.keys(just).forEach(function (k) { delete just[k]; }); let groups = []; const at = {}, put = function (doc, art, cap, us, e, no) { const k = doc + '|' + art; if (!at[k]) groups.push(at[k] = { doc: doc, art: art, no: no, cap: cap, us: us, n: 0, L: [] }); at[k].L.push(e); return at[k]; };
       if (MT.v === OLD) {
         shown = gone(); const keep = siftIn(shown.map(function (f) { return Object.assign({}, f, { memo: f.memo }); }), Object.assign({}, MT, { v: '' }), function () { return ''; }, function (f) { return f.memo + ' ' + f.now; }); shown = keep;
         shown.forEach(function (f) { put(f.doc, f.art, f.cap, [], h('div', { cls: 'mt-it done' }, h('div', {}, h('span', { cls: 'tag' }, f.lv), h('span', { cls: 'sub' }, f.src)), h('div', {}, named(f.head), f.memo ? h('div', { cls: 'sub' }, 'メモ：' + f.memo) : null), h('div', { cls: 'sub' }, f.now))).n++; });
       } else {
-        shown = sift(L, MT); shown.forEach(function (x) { put(x.doc, x.art, x.cap, x.us, card(x)).n++; });
-        shown.forEach(function (x) { (x.also || []).forEach(function (p) { put(p.doc, p.art, p.cap, p.us, h('div', { cls: 'mt-also sub' }, nm(x.doc), ' ' + x.art + 'に、この条との矛盾のおそれがあります（' + x.src + '）')); }); });
+        shown = sift(L, MT); shown.forEach(function (x) { put(x.doc, x.art, x.cap, x.us, card(x), x.no).n++; });
+        shown.forEach(function (x) { (x.also || []).forEach(function (p) { put(p.doc, p.art, p.cap, p.us, h('div', { cls: 'mt-also sub' }, x.pair ? ['「' + x.word + '」は、この条と', nm(x.doc), ' ' + x.at + 'の両方で定義されています。判断は' + x.art + 'の欄で選びます。'] : [nm(x.doc), ' ' + x.art + 'に、この条との矛盾のおそれがあります（' + x.src + '）']), p.no); }); });
+        groups = inOrder(groups, S.docs.map(function (d) { return d.id; }));
       }
       box.replaceChildren.apply(box, groups.length ? groups.map(function (g) { return h('section', { cls: 'mt' }, h('div', { cls: 'mt-h' }, h('h3', {}, nm(g.doc), ' ' + g.art + (g.cap ? '（' + g.cap + '）' : '')), g.n ? h('span', { cls: 'sub' }, g.n + '件') : null), g.us.length ? lawBox('この条を見る', function () { return g.us; }) : null, g.L); }) : [h('p', {}, MT.v === OLD ? 'まだありません。' : !L.length ? (todoBox.length ? '調べた範囲では、問題は見つかっていません。上の、まだ済んでいないことも見てください。' : '調べた範囲では、問題は見つかっていません。') : '当てはまるものはありません。探す言葉か、絞り込みを変えてください。')]);
       tell();
@@ -2777,7 +2792,7 @@ function band(r) {
 function sheetBtn() { return btn('スプレッドシートに書き出す', function () { return call('exportSheet', (S.name || '例規チェック') + ' 結果', tables()).then(function (u) { const m = $('#msg'); say(''); m.append('書き出しました。', h('a', { href: u, target: '_blank', rel: 'noopener' }, 'スプレッドシートを開く')); }); }); }
 /** まとめを表にする。印刷、Excel、一括出力で使う */
 function matomeRows(L, all) {
-  return [['文書', '条', '見出し', '判定', '種類', '内容', '根拠・補足', '判断', 'メモ']].concat(L.map(function (x) { return [x.doc, x.at, x.cap, x.lv, x.src, x.head, [x.ask, x.quote, x.hint && '候補：' + x.hint, x.note, x.r && x.r.ex && '起こる例：' + x.r.ex].filter(Boolean).join('　'), verdictOf(x), memoOf(x)]; }), all ? gone().map(function (f) { return [f.doc, f.at, f.cap, f.lv, f.src, f.head, '直すと決めた後：' + f.now, f.v, f.memo]; }) : []);
+  return [['文書', '条', '見出し', '判定', '種類', '内容', '根拠・補足', '判断', 'メモ']].concat(L.map(function (x) { return [x.doc, x.at, x.cap, x.lv, x.src, x.head, [x.ask, x.pair && x.pair.map(function (p) { return p.at + '：' + p.text; }).join(' ／ '), x.quote, x.hint && '候補：' + x.hint, x.note, x.r && x.r.ex && '起こる例：' + x.r.ex].filter(Boolean).join('　'), verdictOf(x), memoOf(x)]; }), all ? gone().map(function (f) { return [f.doc, f.at, f.cap, f.lv, f.src, f.head, '直すと決めた後：' + f.now, f.v, f.memo]; }) : []);
 }
 function tables() {
   const docs = A.res.docs, W = cur(), C = consts(W.nprem), T = todo(), first = {}, H = ['文書', '箇所', '問い', 'AIの回答', '根拠', '理由', '機械検証', '人の判断'], qa = function (q) { const a = S.ans[q.key] || {}; return [q.doc, askedAt(q), q.ask, a.answer, a.quote, a.reason, a.check, S.human[q.key]]; }; T.forEach(function (x) { first[x.q.key] = 1; });

@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, wordParts, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks', 'ruleErrors', 'numErrors', 'mends'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, wordParts, inOrder: typeof inOrder === "undefined" ? null : inOrder, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks', 'ruleErrors', 'numErrors', 'mends'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -2076,6 +2076,18 @@ test('略称を変えても、全部保存して開き直しても、まとめ�
   const old = JSON.parse(JSON.stringify(T.S)); delete old.fix; assert.deepStrictEqual(plain(T.restore(old, '').fix), {});
 });
 
+test('2か所で定義した語は、両方の文を並べ、もう一方の条にも知らせを出す。判断するのは1件だけ', function () {
+  const T = mt('（目的）\n第１条　この要綱は、市民が購入する家庭用の柵（以下「防護柵」という。）の補助について定める。防護柵は市が確かめる。\n（定義）\n第２条　この要綱における用語の意義は、次のとおりとする。\n(1)　防護柵　電線を張った設備をいう。\n（補助）\n第３条　防護柵の購入費を補助する。\n');
+  const L = T.list().filter(function (x) { return x.src === '定義' && /2か所/.test(x.head); }); assert.strictEqual(L.length, 1); const x = L[0]; assert.strictEqual(x.at, '第2条第1号');
+  assert.deepStrictEqual(Array.from(x.pair, function (p) { return p.at + '：' + p.text; }), ['第1条：この要綱は、市民が購入する家庭用の柵（以下「防護柵」という。）の補助について定める。', '第2条第1号：防護柵　電線を張った設備をいう。']);
+  assert.deepStrictEqual(Array.from(x.also, function (p) { return p.art + p.cap; }), ['第1条目的']);
+  assert.strictEqual(T.sift(T.list(), { t: '家庭用の柵', doc: '', lv: '要確認', v: '' }).length, 1, '一方の文の言葉でも探せる');
+  const row = T.sheets().filter(function (t) { return t.name === 'まとめ'; })[0].rows.filter(function (r) { return r[4] === '定義' && /2か所/.test(r[5]); })[0]; assert.ok(/第1条：この要綱は.*第2条第1号：防護柵/.test(row[6]), row[6]);
+});
+test('ほかの条への知らせだけの条も、条の順に並べる', function () {
+  const g = function (doc, art, no) { return { doc: doc, art: art, no: no }; };
+  assert.deepStrictEqual(Array.from(X.inOrder([g('乙', '第1条', 0), g('甲', '第2条', 3), g('甲', '第1条', 0), g('甲', '全体', -1)], ['甲', '乙']), function (x) { return x.doc + x.art; }), ['甲全体', '甲第1条', '甲第2条', '乙第1条']);
+});
 console.log('条件表の式を直す');
 const KI = '第８条　申請者は、交付決定の内容に不服があるときは、通知を受領した日から起算して７日を経過する日までに、申請の取下げをすることができる。\n';
 const rKi = function (o) { return Object.assign({ ID: 'R5', 文書: 'A', 箇所: '第8条', 主体: '申請者', 行為: '取下げ', 対象: '', 区分: '権限', 条件: '不服あり', 開始: '通知受領日', 終了: '通知受領日+6', 覆う規定: '', 原文: '通知を受領した日から起算して7日を経過する日までに' }, o); };
