@@ -5,7 +5,7 @@ const all = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').ma
 new vm.Script(all); new vm.Script(fs.readFileSync(path.join(__dirname, '..', 'code.gs'), 'utf8'));          // 画面とサーバーも、文法の誤りだけは調べる
 const src = all.split('// ═════════ 画面 ═════════')[0];
 const box = vm.createContext({ TextDecoder });
-vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, wordParts, inOrder: typeof inOrder === "undefined" ? null : inOrder, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks', 'ruleErrors', 'numErrors', 'mends'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
+vm.runInContext(src.replace('"use strict";', '') + '\n;globalThis.X = { norm, parseDoc, totsugo, numbers, parseCond, parseDate, nparser, solve, buildModel, buildNumModel, buildQuestions, buildPrompts, buildNumPrompts, buildBatch, decodeText, readAnswers, verifyAnswer, verifyRule, verifyNum, misread: typeof misread === "undefined" ? null : misread, consts, probe, numSmt, numExample, toSmt, nearNames, refine, mergeRows, premOk, findUnit, sourceOf: typeof sourceOf === "undefined" ? null : sourceOf, nameParts: typeof nameParts === "undefined" ? null : nameParts, wordParts, inOrder: typeof inOrder === "undefined" ? null : inOrder, hasWords: typeof hasWords === "undefined" ? null : hasWords, numReads, aiTodo: typeof aiTodo === "undefined" ? null : aiTodo, tableFixes: typeof tableFixes === "undefined" ? null : tableFixes, example, egovRef, egovText, egovRead, egovDiff, egovName, egovNote, mark, tally: typeof tally === "undefined" ? null : tally, buildReport: typeof buildReport === "undefined" ? null : buildReport, SAMPLE, SAMPLE2, ' + ['newHist', 'histRead', 'stepAdd', 'stepGet', 'stepDrop', 'queue', 'writeWork', 'needs', 'snapOf', 'blank', 'titleOf', 'rewind', 'docOf', 'strayRows', 'rowsByDoc', 'dropRows', 'splitTable', 'unitsFor', 'blocks', 'ruleErrors', 'numErrors', 'mends'].map(function (k) { return k + ': typeof ' + k + ' === "undefined" ? null : ' + k; }).join() + ' };', box);
 const X = box.X;
 
 const doc = function (text, o) { return Object.assign({ id: 'A', title: '甲市補助金交付要綱', text: text, prev: '', check: true }, o); };
@@ -498,6 +498,27 @@ test('月・年・週で定めた期間を、日数の幅で調べる', function
 test('もとの日が来なければ、その1か月後も来ない', function () {
   assert.deepStrictEqual(kinds([rule({ 終了: '完了日+1か月' })], [{ 式: '廃止 ならば 発生(完了日) でない' }, { 式: '公告日 <= 完了日' }]), ['終わりなし R1']);
 });
+test('努力義務に終わりがないことは、知らせない', function () { assert.deepStrictEqual(kinds([rule({ 区分: '努力義務', 終了: '' })]), []); });
+test('「○○期間満了日」も、「○○日」より前に来ないとみる', function () {
+  assert.deepStrictEqual(Array.from(X.buildModel([rule({ 開始: '案公表日', 終了: '案公表期間満了日+14' })], []).auto), ['案公表日 <= 案公表期間満了日']);
+});
+test('終わりの日が来ない条件が、別の日だけに書いてあるときは、注で知らせる', function () {
+  const P = [{ 式: '廃止 ならば 発生(完了日) でない' }, { 式: '調査あり でない ならば 発生(最後の満了日) でない' }], a = rule({ 条件: '調査あり', 終了: '最後の満了日' }), b = rule({ ID: 'R2', 条件: '調査あり でない', 終了: '完了日' });
+  const N = function (L, p) { return Array.from(X.buildModel(L, p).notes).filter(function (t) { return /来ない/.test(t); }); };
+  assert.deepStrictEqual(N([a, b], P), ['前提では、「廃止」のとき「完了日」は来ません。「最後の満了日」（R1 の終わり）が来るかどうかは書いていないので、来るものとして調べました。来ないなら、期間の前提に「廃止 ならば 発生(最後の満了日) でない」を足してください']);
+  assert.deepStrictEqual(N([a, b], P.concat([{ 式: '廃止 ならば 発生(最後の満了日) でない' }])), []); assert.deepStrictEqual(N([a], [P[1]]), []);
+  assert.deepStrictEqual(N([rule({ 終了: '満了日' }), b], P.concat([{ 式: '満了日 = 公告日+29' }])), []);                 // 始まりから日数で決まる日
+});
+test('参照だけの文書の中だけの検査は省き、省いたことを注に書く', function () {
+  const D = run(doc('第１条　市長は、公告の日から縦覧に供しなければならない。\n'), doc('第１条　市長は、公告の日から縦覧に供しなければならない。\n', { id: 'B', title: '甲市規則', check: false })).docs;
+  const r = function (id, d) { return { ID: id, 文書: d, 箇所: '第1条', 主体: '市長', 行為: '縦覧', 対象: d, 区分: '義務', 条件: '', 開始: '公告日', 終了: '', 覆う規定: '', 原文: '公告の日から縦覧に供しなければならない' }; };
+  const M = X.tableFixes(D, [r('R1', 'A'), r('R2', 'B')], [], [], []).M; assert.deepStrictEqual(Array.from(M.jobs, function (j) { return j.kind + ' ' + j.ids; }), ['前提の点検 前提', '適用場面 R1', '終わりなし R1']);
+  assert.ok(Array.from(M.notes).some(function (t) { return /^「参照だけ」の文書の中だけの検査 2通りは省きました/.test(t); }));
+});
+test('点検する文書に金額・基準値がなければ、参照だけの文書の分は「省く」印を付ける', function () {
+  const D = function (t) { return run(doc(t), doc('第１条　手数料は、100円とする。\n', { id: 'B', title: '甲市規則', check: false })).docs; }, off = function (t) { return Array.from(X.buildNumPrompts(D(t), []), function (p) { return !!p.off; }); };
+  assert.deepStrictEqual(off('第１条　市長は、必要な事項を定める。\n'), [true]); assert.deepStrictEqual(off('第１条　補助額は、40,000円とする。\n'), [false]);
+});
 test('名前のゆれを見つける', function () { assert.deepStrictEqual(Array.from(X.nearNames(['縦覧満了日', '縦覧期間満了日', '公告日'])), ['縦覧満了日 / 縦覧期間満了日']); });
 
 console.log('条件表の行の照合');
@@ -543,6 +564,14 @@ test('括弧の付いた名前の日が「来ない」という前提を読む',
 console.log('矛盾検査の指摘の質');
 /** 見つかった場面を、画面に出す形（段階・種類・対象・起こる例・足せばよい前提）にする */
 const shown = function (rules, prem) { const M = X.buildModel(rules, prem || []); assert.deepStrictEqual(Array.from(M.errors), []); return Array.from(M.jobs).filter(function (j) { return !j.fixed && !j.ok; }).map(function (j) { const m = X.solve(j.f); return m && Object.assign({ j: j }, X.refine(j, m)); }).filter(Boolean).map(function (r) { return { k: r.level + ' ' + r.j.kind + ' ' + r.j.ids, ex: X.example(r.j, r.m), fix: Array.from(r.fix), msg: r.msg }; }); };
+test('覆う側が先に終わるときだけの空白には、足す前提を添える。前提を足しても残る空白には添えない', function () {
+  const L = [rule({}), rule({ ID: 'R2', 行為: '公開', 開始: '公告日+30', 終了: '完了日' }), rule({ ID: 'R3', 行為: '意見', 区分: '権限', 終了: '公告日+43', 覆う規定: 'R1,R2' })], P = [{ 式: '完了日 >= 公告日' }];
+  const gap = function (L, prem) { return shown(L, prem).filter(function (x) { return /空白/.test(x.k); }); }, a = gap(L, P);
+  assert.deepStrictEqual([a.length, a[0].fix], [1, ['公告日+43 <= 完了日']]); assert.match(a[0].msg, /「完了日」が「公告日\+43」より前になる場合だけです/); assert.deepStrictEqual(gap(L, P.concat([{ 式: a[0].fix[0] }])), []);
+  const b = gap([rule({}), rule({ ID: 'R2', 行為: '意見', 終了: '公告日+43', 覆う規定: 'R1' })]); assert.deepStrictEqual([b.length, b[0].fix], [1, []]);
+  const c = gap([L[0], Object.assign({}, L[1], { 条件: '調査あり' }), L[2]], P); assert.deepStrictEqual([c.length, c[0].fix], [1, []]);
+  const two = gap([L[0], Object.assign({}, L[1], { 条件: '調査あり' }), Object.assign({}, L[1], { ID: 'R4', 条件: '調査あり でない', 終了: '最後の日' }), Object.assign({}, L[2], { 覆う規定: 'R1,R2,R4' })], P); assert.deepStrictEqual(two[0].fix, ['公告日+43 <= 完了日', '公告日+43 <= 最後の日']);          // 条件の違う2つの規定で覆うとき。上は、調査がない場合は、前提を足しても空白のまま
+});
 test('施行期日や適用関係の行に、終わりや期限の食い違いを求めない', function () {
   assert.deepStrictEqual(kinds([rule({ 行為: '施行する', 開始: '平成12年10月1日', 終了: '' })]), []);
   assert.deepStrictEqual(kinds([rule({ 行為: '適用しない', 開始: '施行日', 終了: '施行日+5年-1', 条件: '届出済み' }), rule({ ID: 'R2', 行為: '適用しない', 開始: '施行日', 終了: '施行日+1年-1', 条件: '手続開始済み' })]), []);
@@ -941,6 +970,11 @@ test('定義の中身は括弧の直前の名詞の並び。言い回し・番�
   assert.deepStrictEqual(t(two, two), []);
 });
 console.log('見本');
+test('見本を画面と同じ手順で検査しても、点検する文書についての結果は省かない', function () {
+  const k = function (w) { const d = X.totsugo(w.docs).docs, T = X.tableFixes(d, w.rules || [], w.nums || [], w.prem || [], w.nprem || []); return Array.from(T.M.jobs).concat(Array.from(T.N.jobs)).filter(function (j) { return j.rules.length; }); };
+  const a = k(X.SAMPLE).map(function (j) { return j.kind + ' ' + j.ids; }); ['終わりなし R1', '終わりなし R2', '期間の空白 R4 ← R2,R3', '期限の食い違い R1 と R2'].forEach(function (x) { assert.ok(a.indexOf(x) >= 0, x); });
+  const b = k(X.SAMPLE2).map(function (j) { return j.kind + ' ' + j.ids; }); ['区分の空白 N1 と N2 と N3', '上限を超える N1 と N4', '基準の食い違い N5 と N6'].forEach(function (x) { assert.ok(b.indexOf(x) >= 0, x); });
+});
 test('見本（期間）の指摘と矛盾', function () {
   const S = X.SAMPLE, r = X.totsugo(S.docs);
   assert.ok(found(r).indexOf('要確認 / 新要綱 / 第1条 / 定義の変更 / 「図書等」') >= 0);
@@ -2140,6 +2174,26 @@ test('割合と、閉じ忘れた括弧の候補を出す。日付に「また�
   const num = function (s) { return X.nparser(s, {}).num(); };
   assert.deepStrictEqual(mend('設置費の2分の1', num), ['設置費 * 1/2']); assert.deepStrictEqual(mend('小さい方(設置費の3割, 40000', num), ['小さい方(設置費 * 3/10, 40000)']); assert.deepStrictEqual(mend('設置費の80%', num), ['設置費 * 80/100']);
   assert.deepStrictEqual(mend('(中止 または 廃止'), ['(中止 または 廃止)']); assert.deepStrictEqual(mend('修正または変更の通知日+6', X.parseDate), ['修正又は変更の通知日+6']);
+});
+test('上限・下限に比較の式を書いた行は、何が違うかを言葉で示し、数だけの候補を出す', function () {
+  const d = run(doc('第２条　審議会の委員は、15人以内とする。\n')).docs, r = function (o) { return Object.assign({ ID: 'N1', 文書: 'A', 箇所: '第2条', 項目: '審議会の委員数', 単位: '人', 区分: '上限', 条件: '', 式: '委員数 <= 15', 原文: '審議会の委員は、15人以内とする' }, o); };
+  const e = function (o) { return errs(X.numErrors(r(o), d, {})).join(); }, m = function (o) { const x = r(o); return mend(x.式, X.numReads(x, {}).式); };
+  assert.strictEqual(e({}), '式：式の誤り: 区分が「上限」のときは、比べる記号「<=」を書かず、数か計算の式だけにします（委員数 <= 15）。範囲を定める規定なら、区分を「基準」にしてください');
+  assert.deepStrictEqual([m({}), m({ 式: '15 >= 委員数' }), m({ 区分: '下限', 式: '委員数 ≧ 3' }), m({ 式: '補助額 <= 設置費の2分の1' }), m({ 区分: '算定', 式: '補助額 = 設置費 * 1/2' })], [['15'], ['15'], ['3'], ['設置費 * 1/2'], ['設置費 * 1/2']]);
+  assert.deepStrictEqual([m({ 式: '委員数 < 15' }), m({ 式: '委員数 >= 15' }), m({ 式: '3 <= 委員数 <= 15' }), m({ 式: '委員数 <= 15 かつ 会長あり' })], [[], [], [], []]);      // 向きや境目が区分と合わないときは、数だけにすると意味が変わる
+  assert.match(e({ 区分: '基準', 式: '15' }), /区分が「基準」のときは、比べる記号のある式にします（例: 容量 >= 200）/); assert.strictEqual(e({ 区分: '基準' }), ''); assert.strictEqual(e({ 式: '15' }), ''); ['対象事業', '対象事業 かつ 許可済み', '届出済み でない', '(甲 または 乙)'].forEach(function (x) { assert.strictEqual(e({ 区分: '基準', 式: x }), '', x); });          // 比べる記号のない条件も、基準に書ける
+  assert.match(e({ 式: '15 20' }), /余分な「20」があります（15 20）/); assert.match(e({ 式: '設置費 設備費' }), /余分な「設備費」/);
+});
+test('条件表の検索は、全部の言葉を含む行だけを残す。数字は途中で切らない', function () {
+  const h = function (q) { return X.hasWords('R1\n要綱\n第4条\n委員数 <= 15\n要修正：式が空', q); };
+  assert.deepStrictEqual(['', 'r1', '第４条　委員', '委員数<=15', '要修正', '<= 15', 'R', '第'].map(h), [true, true, true, true, true, true, true, true]);
+  assert.deepStrictEqual(['委員 廃止', '1 条文', '5', 'R15'].map(h), [false, false, false, false]); assert.strictEqual(X.hasWords('第46条', '第4'), false); assert.strictEqual(X.hasWords('a(b', '(b'), true);
+});
+test('「別の物」と決めた名前の組は、直すところに出さない', function () {
+  const T = ready(), D = T.A.res.docs, r = function (o) { return Object.assign(rTodoke(14), o); }, R = [r({ 開始: '縦覧満了日', 終了: '縦覧満了日+14' }), r({ ID: 'R2', 開始: '縦覧期間満了日', 終了: '縦覧期間満了日+14' })];
+  const near = function (apart) { const x = X.tableFixes(D, R, [], [], [], apart); return [Array.from(x.near), Array.from(x.rows).filter(function (y) { return y.kind === '名前のゆれ'; }).length]; };
+  assert.deepStrictEqual(near(), [['縦覧満了日 / 縦覧期間満了日'], 1]); assert.deepStrictEqual(near({ '縦覧満了日 / 縦覧期間満了日': 1 }), [[], 0]);
+  assert.deepStrictEqual(Object.keys(T.restore({ docs: [] }, '').apart), []); T.S.apart = { a: 1 }; T.clearWork(T.S); assert.deepStrictEqual(Object.keys(T.S.apart), []);
 });
 test('読める式と、直し方の分からない式には、候補を出さない', function () {
   assert.deepStrictEqual(mend('中止 または 廃止'), []); assert.deepStrictEqual(mend('かつ 廃止'), []); assert.deepStrictEqual(mend(''), []);
