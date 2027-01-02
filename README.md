@@ -135,11 +135,13 @@ git pull
 | `-Access domain` など、`-ExecuteAs accessing` など | 使える人の範囲、実行するユーザーを変える |
 | `-Copy code`、`-Copy index` | ファイルの内容をクリップボードへコピーする（手で貼り付けるとき用） |
 | `-Open` | 終わった後にエディターを開く |
+| `-Fast` | Apps Script のいまの内容の確認（2/4）を省いて、早く終わらせる |
 | `-WhatIf` | 何をするかを表示するだけで、実行しない |
 
 - テストに通ったときだけ、`code.gs` と `index.html` を送り、いまのウェブアプリを新しい版に替えます。
 - 公開範囲などの設定は、`-Access` や `-ExecuteAs` を付けない限り、Apps Script 側のものをそのまま使います。
 - Apps Script にだけあるファイルが見つかると、消してしまわないように、送らずに止まります。
+- `-Fast` は、Apps Script の画面で何も変えていないときに使います。公開の設定は、前回 `deploy.ps1` で送ったときのものになります。画面で足したファイルは知らせずに消え、`.clasp-backup` も作り直しません。前回の記録がないとき、送り先やウェブアプリを変えたときは、付けてもいつもどおり確認します。テストは省きません。
 - Apps Script のエディターで直接直した内容は、上書きされます。直前の内容は `.clasp-backup` に1回分だけ残ります。
 - ログインの情報は、自分のパソコンの `.clasprc.json` に保存されます。人に渡したり、リポジトリに入れたりしないでください。やめるときは `clasp logout` を実行します。
 - Windows 以外では、`npm install`、`npm run login`、`npm run setup -- "エディターのURL" "ウェブアプリのURL"` で準備し、`npm run deploy` で反映します。
