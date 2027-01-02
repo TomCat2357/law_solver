@@ -1872,7 +1872,7 @@ console.log('条文の貼り直し');
 /** 画面の側も含めて動かす。画面の部品は作らず、計算と取込みだけを試す */
 const app = function () {
   const c = vm.createContext({ TextDecoder, console, setTimeout, clearTimeout, document: {}, window: {} });
-  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, sheets: tables, navNums: typeof navNums === "undefined" ? null : navNums, peek: typeof peek === "undefined" ? null : peek, matome, verdictOf, decide, memo, memoOf, setHuman, gone, sift, nonav: function () { nav = function () { }; record = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; } };', c);
+  vm.runInContext(all.replace('"use strict";', '').replace(/\nstart\(\);\s*$/, '\n') + '\n;globalThis.T = { fresh, restore, analyze, touched, take, askAgain, unanswered, answered, waiting, cur, inspect, renamed, reread, clearWork, dropOut, todo, sheets: tables, navNums: typeof navNums === "undefined" ? null : navNums, peek: typeof peek === "undefined" ? null : peek, matome, verdictOf, decide, memo, memoOf, setHuman, gone, sift, nonav: function () { nav = function () { }; record = function () { }; }, get S() { return S; }, set S(x) { S = x; }, get A() { return A; }, get V() { return V; } };', c);
   const T = c.T; T.nonav(); T.S = T.fresh(); T.S.docs = [{ id: '要綱', title: '甲市要綱', text: '', prev: '', check: true }];
   T.put = function (t) { T.S.docs[0].text = t; T.touched(); T.analyze(); };
   T.answer = function (k) { return JSON.stringify(T.A.Q.map(function (q) { return { id: q.id, answer: q.options[k || 0], quote: q.material.replace(/\s/g, '').slice(0, 15), reason: '理由' }; })); };
@@ -2062,6 +2062,29 @@ later.push(['矛盾検査の結果も、関係する条に入る。検査し直�
   const T = app(); T.put(OLD); T.take(T.reply([rTodoke(14), Object.assign({}, rTodoke(14), { ID: 'R3', 行為: '取下げ', 終了: '別に定める日' })]) + T.answer()); await T.inspect();
   const x = Array.from(T.matome()).filter(function (y) { return y.k === '矛盾'; })[0]; assert.ok(x, '矛盾がない'); assert.strictEqual(x.art, '第2条'); assert.strictEqual(x.lv, '矛盾のおそれ');
   T.decide(x, '直す'); assert.strictEqual(T.verdictOf(x), '直す'); T.put(NEW); assert.deepStrictEqual(Array.from(T.gone(), function (e) { return e.now; }), ['矛盾検査をもう一度すると分かります']);
+}]);
+/** 矛盾検査を済ませた作業。日付のほか、金額の行と、読めない行も入れる */
+const tested = async function () {
+  const T = app(); T.put(OLD); T.take(T.reply([rTodoke(14), Object.assign({}, rTodoke(14), { ID: 'R3', 行為: '取下げ', 終了: '別に定める日' }), Object.assign({}, rTodoke(14), { ID: 'R4', 終了: '受理日++' })]) + T.answer());
+  T.S.nums.push({ ID: 'N1', 文書: '要綱', 箇所: '第2条', 項目: '補助額', 単位: '円', 区分: '算定', 条件: '', 式: '購入額 - 14', 原文: '受理日から14日以内', 手: true }); await T.inspect(); return T;
+};
+const seen = function (T) { return !T.V ? null : JSON.stringify([T.sheets().filter(function (t) { return /矛盾検査|調べ方の注|まとめ/.test(t.name); }), T.V.rows.map(function (r) { return [r.level, r.kind, r.ids, r.msg, r.ex, r.fix || [], r.m || null, (r.rules || []).map(function (x) { return x.id; })]; }), T.V.smt, T.V.checked, T.V.skipped, T.V.R.length]); };
+const reopen = function (T, edit) { const j = JSON.parse(JSON.stringify(T.S)); if (edit) edit(j); T.S = T.restore(j, ''); T.touched(); T.analyze(); };
+later.push(['矛盾検査の結果は、保存して開き直しても、検査したときのまま残る', async function () {
+  const T = await tested(), was = seen(T); assert.ok(T.V.rows.some(function (r) { return r.m; }) && T.V.rows.some(function (r) { return r.num; }) && T.V.rows.some(function (r) { return r.level === '表の直し'; }), was);
+  reopen(T); assert.strictEqual(seen(T), was); T.take(T.answer(1)); T.touched(); T.analyze(); assert.ok(T.V, 'AIの答えを取り込んでも残る');
+}]);
+later.push(['条件表や前提、条文が変わると矛盾検査の結果を出さず、元に戻すと戻る。確認の印だけなら消さない', async function () {
+  const T = await tested(), was = seen(T), again = function () { T.touched(); T.analyze(); return T.V; };
+  T.S.rules[0].終了 = '受理日+13'; assert.ok(!again()); T.S.rules[0].終了 = '受理日+14'; assert.ok(again()); assert.strictEqual(seen(T), was);
+  T.S.prem.push({ 式: '受理日 <= 別に定める日', 手: true }); assert.ok(!again()); T.S.prem.pop(); assert.ok(again());
+  T.put(NEW); assert.ok(!T.V); T.put(OLD); assert.strictEqual(seen(T), was); T.S.rules[1].済 = true; assert.ok(again());
+  T.clearWork(T.S); assert.ok(!again());
+}]);
+later.push(['結果の記録がない前の保存や、壊れた記録でも開ける。別の版で検査した結果は、その版を残す', async function () {
+  const T = await tested(); T.S.chk.ver = '前の版'; reopen(T); assert.strictEqual(T.V.ver, '前の版');
+  reopen(T, function (j) { j.chk.rows[0].i = 999; }); assert.ok(!T.V);
+  const U = await tested(); reopen(U, function (j) { j.chk = 'x'; }); assert.ok(!U.V); const W = await tested(); reopen(W, function (j) { delete j.chk; }); assert.ok(!W.V);
 }]);
 test('条番号・言葉・メモで探し、文書・種類・判断で絞り込む', function () {
   const T = mt(), n = function (o) { return Array.from(T.sift(T.matome(), Object.assign({ t: '', doc: '', lv: '', v: '' }, o)), function (x) { return x.src; }); }; T.memo(T.of(/回路計/), '原本を見る'); T.decide(T.of(/回路計/), '直す');
