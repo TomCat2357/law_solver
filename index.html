@@ -644,7 +644,7 @@ function totsugo(input) {
       }
     });
     checkMoved(d, byId, add, moves); checkZones(d, byId, add); checkNumbers(d, byId, add, docs);
-    checkYomikae(d, byId, add); checkTypos(d, byId, add);
+    checkYomikae(d, byId, add); checkTypos(d, byId, add); checkBun(d, add);
     // 規則F: 定義語
     const all = d.units.map(function (u) { return paraText(u.para); });
     d.defs.forEach(function (x, i) {
@@ -895,6 +895,45 @@ function checkTypos(d, byId, add) {
   const ph = {}; (whole.match(/[一-龠]{2}の[一-龠]{2}の[一-龠]{2}/g) || []).forEach(function (x) { ph[x] = (ph[x] || 0) + 1; });
   Object.keys(ph).forEach(function (v) { if (ph[v] > 3) rare(v.replace('の', ''), v); });
 }
+// ───────── 規則L: 文のねじれと、前の項・条にない手続の名前 ─────────
+/** 手続の名前と、引用先にあるはずの書き方。alt は、似ているが別の言い方 */
+const DEEDS = {
+  申出: { re: /申し?出/, alt: /申し?入れ|申し?込|申し?立て/ }, 申請: { re: /申請/, alt: /申し?出|申し?込|届/ }, 届出: { re: /届/, alt: /申し?出|報告/ }, 申込み: { re: /申し?込/, alt: /申し?出|申請/ },
+  請求: { re: /請求/, alt: /申し?出|求め/ }, 報告: { re: /報告/, alt: /届|提出|通知/ }, 通知: { re: /通知/, alt: /知らせ|通報|連絡/ }, 協議: { re: /協議/, alt: /相談|話し合/ }, 勧告: { re: /勧告/, alt: /指導|助言/ },
+  要請: { re: /要請/, alt: /依頼|求め/ }, 依頼: { re: /依頼/, alt: /要請|求め|委託/ }, 同意: { re: /同意/, alt: /承諾|承認/ }, 承諾: { re: /承諾/, alt: /同意|承認/ }, 承認: { re: /承認/, alt: /同意|承諾|許可/ }, 提出: { re: /提出/, alt: /送付|届/ },
+  公表: { re: /公表/, alt: /公開|公告|告示/ }, 調査: { re: /調査/, alt: /検査|点検/ }, 検査: { re: /検査/, alt: /調査|点検/ }
+};
+const DEED = new RegExp('(前[項条])の(?:規定(?:による|に基づく|により(?:された|行われた)))?(' + Object.keys(DEEDS).join('|') + ')(?=[がをのに、]|又は|及び|若しくは|並びに)', 'g');
+const DOER = new RegExp('^(?:[^、。は]{0,25}、)?[^、。はをが]{0,12}(?:市長|町長|村長|区長|知事|大臣|局長|部長|課長|長官|委員会|審議会|者|人)は、(.*)とする$');
+function checkBun(d, add) {
+  d.units.forEach(function (u) {
+    if (u.para.lines) return;          // 別表や様式は、文ではない
+    [{ t: u.para.text, s: '' }].concat(u.para.items.map(function (i) { return { t: i.text, s: gName(i.n) }; })).forEach(function (p) {
+      const at = u.at + p.s, t = outside(p.t); let m;
+      // 第4条第1項及び第2項以外のもの：条や項そのものは「もの」ではない
+      const other = /(?:第\d+条(?:の\d+)*|第\d+項|[前次同][条項])以外の(?:もの|者|物|経費|書類|事項|場合)/g;
+      while ((m = other.exec(t))) add('要確認', at, '文のつながり', m[0], '条や項は「もの」ではないので、何を除くのかが書かれていません。「…に規定する（掲げる）…以外」とするところです', m[0].replace('以外の', 'に規定するもの以外の'));
+      splitSentences(t).forEach(function (s) {
+        const c = noParen(s);
+        // その算出の基礎とは、…とする。「条例第5条に規定する職員とは、」「「追記情報」とは、」は、法令でもこう書く
+        const w = c.match(/(?:^|、)([^、]{1,40}?)とは、[^「」]*(?:とする|とし(?=、))/);
+        if (w && !/」$|(?:定め|指定す|掲げ|規定す)る[^、]*$/.test(w[1]) && !/とは、.*(?:をいう|をいい|を指す|と解する|を意味する)/.test(c)) add('字句', at, '文のつながり', w[1].slice(-20) + 'とは、', '「…とは、」は、「…をいう」で受けます。「…は、…とする」とするか、「…とは、…をいう」とすると、文がつながります', w[1].slice(-20) + 'は、');
+        // 市長は、…を定めるに当たっては、…少ない方の額とする
+        const k = c.match(DOER), e = k && k[1].match(/[^、]*?(?:額|率|割合|日|期間|期限|場所|区域|方法|様式|基準|範囲|回数)$/);
+        if (e && !/(?:額|率|割合|日|期間|期限|場所|区域|方法|様式|基準|範囲|回数)(?:について)?は、/.test(k[1])) add('要確認', at, '文のつながり', e[0].slice(-20) + 'とする', '主語の「' + c.slice(0, c.indexOf('は、')).split('、').pop() + 'は」を受ける述語がありません（「' + c.slice(0, c.indexOf('は、')).split('、').pop() + 'は、…額とする」のように、人が額や日になっています）。述語を「…を…とする」とするか、主語を改めるところです');
+      });
+      // 前項の申出：前項は「申し入れる」としか書いていない
+      if (!u.art || /^附則/.test(u.at)) return; const ps = u.art.paras, n = ps.indexOf(u.para), i = d.arts.indexOf(u.art);
+      DEED.lastIndex = 0;
+      while ((m = DEED.exec(t))) {
+        if (/第\d+[条項号](?:から|及び|又は|若しくは|並びに|、)$/.test(t.slice(0, m.index))) continue;          // 「第3項又は前項の申出」は、どちらかにあればよい
+        const self = m[1] === '前項', b = self ? (n > 0 ? paraWith(u.art, n) : '') : (i > 0 ? d.arts[i - 1].full : ''), x = DEEDS[m[2]]; if (!b || x.re.test(b) || /^削除/.test(b) || /(?:準用|例による)/.test(b)) continue;
+        const alt = b.match(x.alt), v = alt && b.slice(alt.index).match(/^[一-龠]+[し]?[一-龠]*[れりみて]?る?/)[0];
+        add(alt ? '字句' : '要確認', at, '内容不一致', m[0], '「' + m[2] + '」が' + m[1] + 'に出てきません' + (v ? '。' + m[1] + 'では「' + v + '」と書いています。同じことなら、言葉をそろえてください' : '。引用先か、手続の名前が違っていないか確かめてください'));
+      }
+    });
+  });
+}
 /** 引用先の文章から、w に最も近い語句を探す（読替えの語の書き誤りの候補） */
 function nearPhrase(body, w) {
   let best = 0, out = ''; if (w.length < 5) return '';
@@ -1056,13 +1095,15 @@ function buildQuestions(docs, res) {
   });
   docs.filter(function (d) { return d.check && !d.isOld; }).forEach(function (d) {
     const links = linked(d, res.every), whole = d.units.reduce(function (n, u) { return n + pretty(u).length; }, 0) <= WHOLE ? d.units.map(function (u) { return { doc: d.id, u: u }; }) : [];
+    const fit = function (a, own, ask, more) { push('かみ合わせの確認', d.id, own[0].at, ask, ['問題なし', '問題あり', '判断できない'], (a.caption ? '（' + a.caption + '）' : '') + own.map(pretty).join('\n'), more); Q[Q.length - 1].whole = whole; };
     d.arts.forEach(function (a) {
       const own = d.units.filter(function (u) { return u.art === a; }); if (a.zone || !own.length) return;
       const text = own.map(function (u) { return paraText(u.para); }).join('\n');
       ASPECTS.filter(function (v) { return v.when.test(text) || v.cap && v.cap.test(a.caption || ''); }).forEach(function (v) {
-        push('かみ合わせの確認', d.id, own[0].at, v.ask, ['問題なし', '問題あり', '判断できない'], (a.caption ? '（' + a.caption + '）' : '') + own.map(pretty).join('\n'), links.get(a) || []); const q = Q[Q.length - 1]; q.whole = whole;
+        fit(a, own, v.ask, links.get(a) || []);
       });
     });
+    whoBears(d, docs).forEach(function (x) { fit(x.art, d.units.filter(function (u) { return u.art === x.art; }), x.ask, x.units); });
   });
   return Q;
 }
@@ -1078,6 +1119,35 @@ const ASPECTS = [
   { when: /(?:実施|事業|対象|募集|受付|申請|工事|活動)[^、。は]{0,12}期間は、[^。]*(?:から|まで|以内)|から[^。]{1,40}まで(?:の間|の期間)?に[^。]{0,20}(?:実施|完了|着手|購入|設置|契約)し/, cap: /(?:実施|事業|対象|活動)期間/, ask: '【期間】この条が定める期間の初日より前や末日より後に、対象となる行為（契約、購入、着手、実施、完了など）をしたら、どう扱われるか。対象や要件を定めるほかの条と1つずつ突き合わせて、期間の外でした行為も要件を満たしてしまうものや、扱いの決まらないものはないか。受付の期間と実施の期間がずれていて、その間にした行為の扱いが決まらないものはないか。' },
   { when: /受けられる者|受けることができる者|(?:補助|交付|助成|支給|許可|認定)の対象(?:は|とする)|対象者は、次/, cap: /対象|要件|資格/, ask: '【対象】目的からみて当然に要る要件（場所、時期、人、物）が、この条にもほかの条にも書かれていないことはないか。' }
 ];
+/** 義務を負う者の範囲と、者が入れ替わるときの引継ぎ。1問にまとめると片方だけを答えることがあるので、分けて聞く */
+const whoAsk = function (s) { return '【主体】「' + s + '」の定義（ほかの文書の定義を含む）を、そのまま当てはめる。この条が「' + s + '」に求めることの対象（書類、図書、物品、事業など）を1つずつ挙げ、それぞれを実際に作る者・持つ者・行う者を条文で確かめる。その中に、「' + s + '」の定義に当たらず、この条の義務から外れる者や場合はないか。定義に当たる前の段階の者、種類や規模の違う者も確かめる。'; };
+const swapAsk = function (s) { return '【引継ぎ】「' + s + '」の義務を負う者が、読替え・承継・みなしで別の者に替わるか、一部の規定だけ読み替えられるとき、始めから終わりまで順にたどって、どの義務を、いつまで、誰が負うかが必ず決まるか。途中で替わる者への引継ぎ（書類、電磁的記録、公開や報告の続きなど）の定めが抜けていないか。'; };
+/** 聞く者：ほかの文書に定義のある者か、この文書の中で読み替えたり承継したりする者 */
+function whoBears(d, docs) {
+  const arts = d.arts.filter(function (a) { return !a.zone; }), out = [], seen = {}, others = docs.filter(function (x) { return x !== d && !x.isOld; });
+  const swap = function (w) { return arts.filter(function (a) { return /とあるのは|と読み替え|承継|とみなす/.test(a.full) && (a.full.indexOf('「' + w + '」') >= 0 || a.full.indexOf(w + 'の地位') >= 0 || a.full.indexOf(w + 'とみなす') >= 0); }); };          // 読み替えるか、承継する条
+  arts.forEach(function (a) {
+    a.paras.forEach(function (p) {
+      splitSentences(noParen(p.text)).forEach(function (s) {
+        const m = s.match(/^(?:[^。は]*、)?([一-龠々ァ-ヶー]{1,10}[者人])は、/), w = m && m[1]; if (!w || seen[w] || !/(?:ものとする|なければならない|ならない|こと(?:とする)?)$/.test(s)) return;
+        const from = []; others.forEach(function (D) { D.defs.forEach(function (x) { if (x.term === w) from.push({ D: D, x: x }); }); });
+        const sw = swap(w), known = from.length; if (!known && !sw.length) return; seen[w] = 1;
+        // 対象の物：この文書の略称（図書等）を1段だけ開く。それを、別の者が作ると定めるほかの文書の条と、物の定義の条を渡す
+        const text = a.full + d.defs.filter(function (x) { return a.full.indexOf(x.term) >= 0; }).map(function (x) { return paraText(d.units[x.ui].para); }).join('');
+        const units = from.map(function (y) { return { doc: y.D.id, u: y.D.units[y.x.ui] }; }), rest = [], put = function (L, D, u) { if (u && !units.concat(rest).some(function (z) { return z.u === u; })) L.push({ doc: D.id, u: u }); };
+        others.forEach(function (D) {
+          const T = D.defs.filter(function (x) { return x.term.length > 1 && x.term !== w && text.indexOf(x.term) >= 0; });
+          D.units.forEach(function (u) { const t = noParen(paraText(u.para)), by = (t.match(/[^、。は]{1,30}[者人](?=は、)/g) || []).some(function (x) { return x.slice(-w.length) !== w; }); if (u.art && by && T.some(function (x) { return new RegExp(plainRe(x.term) + '(?:及び[^、。]{1,20}|その他[^、。]{1,20})?を[^。]{0,15}(?:作成|作り|作る|保管|所有|管理)').test(t); })) put(units, D, u); });
+          T.forEach(function (x) { put(rest, D, D.units[x.ui]); });
+        });
+        units.push.apply(units, rest); units.splice(20);
+        if (known) out.push({ art: a, ask: whoAsk(w), units: units });
+        if (sw.length) out.push({ art: sw[sw.length - 1], ask: swapAsk(w), units: units });
+      });
+    });
+  });
+  return out;
+}
 const WHOLE = 60000;       // かみ合わせの質問に、文書全体を付ける上限の字数。これより長い文書は、その条と、引用で結ばれた条だけを渡す
 /** 条ごとに、引用している条（ほかの文書を含む）と、この文書の中で引用されている条の段落 */
 function linked(d, rows) {
@@ -1161,7 +1231,7 @@ function buildBatch(docs, tables, Q, limit) {
   if (qs.length) {
     out.push('', '━━━━ 作業' + n + ' ━━━━', '', '下の【問】' + qs.length + '問に、【条文】だけを根拠に答えてください。', '・answer は、その問の選択肢から1つをそのまま選ぶ。条文だけで決められなければ「判断できない」を選ぶ。',
       '・quote は、判断の決め手になる部分を、問の箇所か引用先の条文から4字以上30字以内で、一字一句そのまま抜き出す（要約・言い換え・省略記号は禁止。改行や号の番号をまたがない）。', '・reason は、最初の選択肢以外を選んだときだけ、60字以内で書く。', '・1問ずつ、すべての問に答える。飛ばしたり、まとめたりしない。',
-      qs.some(function (q) { return q.whole; }) ? '・【順番】【読み方】【経過】【期間】【対象】で始まる問は、条文全体を読み、具体的な例を1つ、申請から終わりまで進めて確かめてから答える。「問題あり」のときは、いつ・誰が・どうなるかを reason に書く。問題が2つ以上あれば、全部書く（この問だけは200字まで）。好みの書きぶりや、読めば1通りに決まるものは「問題なし」とする。' : null,
+      qs.some(function (q) { return q.whole; }) ? '・【順番】【読み方】【経過】【期間】【対象】【主体】【引継ぎ】で始まる問は、条文全体を読み、具体的な例を1つ、申請から終わりまで進めて確かめてから答える。「問題あり」のときは、いつ・誰が・どうなるかを reason に書く。問題が2つ以上あれば、全部書く（この問だけは200字まで）。好みの書きぶりや、読めば1通りに決まるものは「問題なし」とする。' : null,
       qs.some(function (q) { return q.ask === WORD_ASK; }) ? '・【言葉】で始まる問は、問の後ろに示した範囲の条だけを見る。見出しも、quote に抜き出してよい。「問題あり」のときは、どの条のどの語が、どの語の誤りと疑われるかを、全部 reason に書く（この問だけは200字まで）。送り仮名・漢字と仮名の使い分け・書きぶりの好みや、そのままで意味の通る語は、問題にしない。' : null,
       '・形式: [{"id":"Q001-x1y","answer":"…","quote":"…","reason":"…"}]', '', '【条文】（[ ] は文書と箇所。第1項は、条の番号だけで示す）');
     docs.forEach(function (d) { const L = d.units.filter(function (u) { return us.has(u); }); if (L.length) out.push('', '■ ' + d.id + '（' + d.title + '）'); L.forEach(function (u) { out.push('[' + d.id + ' ' + u.at + ']' + (u.art && u.art.caption && u.para === u.art.paras[0] ? '（' + u.art.caption + '）' : '') + ' ' + pretty(u)); }); });
@@ -2306,7 +2376,7 @@ async function writeWork(who, m, store, force) {
 
 // ═════════ 画面 ═════════
 /** 一括出力に載せる版の名前。中身を変えたら書き換える */
-const VERSION = '2027-01-02c';
+const VERSION = '2027-01-02d';
 const GAS = typeof google !== 'undefined' && google.script && google.script.run;
 const call = function (fn) { const a = [].slice.call(arguments, 1); return new Promise(function (ok, ng) { if (!GAS) return ng(new Error('この機能はApps Scriptで開いたときに使えます。')); const r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng); r[fn].apply(r, a); }); };
 const $ = function (s, e) { return (e || document).querySelector(s); };
